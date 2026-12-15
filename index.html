@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Field guidance</title>
+<meta name="claude:search" content="A browser GPS guidance prototype for farm field work, like a tractor lightbar. Set an AB line, pick an implement width, and follow parallel passes with a lightbar that shows cross-track error in inches while a map paints covered ground and counts acres and overlap. Includes a simulator that drives a demo field.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0f1210;--panel:#1a1f1b;--line:#2c342e;--ink:#f2f4ef;--dim:#9aa69c;--amber:#ffb000;--red:#ff3b30;--green:#3ddc68;--blue:#3aa0ff;--soil:#2a2219}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;touch-action:manipulation}
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#bar{background:#000;padding:6px 8px 8px;border-bottom:1px solid var(--line)}
+#leds{display:grid;grid-template-columns:repeat(25,1fr);gap:3px;height:22px}
+#leds i{border-radius:3px;background:#1d221e}
+#leds i.on.g{background:var(--green);box-shadow:0 0 8px var(--green)}
+#leds i.on.a{background:var(--amber);box-shadow:0 0 8px var(--amber)}
+#leds i.on.r{background:var(--red);box-shadow:0 0 8px var(--red)}
+#leds i.c{background:#2b3a2f}
+#readout{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-family:"Barlow Condensed",sans-serif}
+#xte{font-size:44px;font-weight:800;line-height:1;letter-spacing:.5px}
+#xte small{font-size:22px;font-weight:700;color:var(--dim);margin-left:4px}
+.arrow{font-size:34px;font-weight:800;width:56px;text-align:center;color:#333;line-height:1}
+.arrow.on{color:var(--amber)}
+#pass{font-family:"Barlow Condensed";font-size:18px;color:var(--dim);text-align:center}
+#mapwrap{position:relative;overflow:hidden;background:var(--soil)}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#msg{position:absolute;left:10px;right:10px;top:10px;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.78);font-size:15px;display:none}
+#msg.show{display:block}
+#mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px}
+#mapbtns button{width:48px;height:48px;padding:0;font-size:22px;background:rgba(0,0,0,.62)}
+#simpad{position:absolute;left:10px;bottom:10px;display:none;gap:8px;align-items:center;background:rgba(0,0,0,.62);padding:8px;border-radius:12px;flex-wrap:wrap;max-width:calc(100% - 80px)}
+#simpad.show{display:flex}
+#simpad label{font-size:14px;color:var(--dim);display:flex;align-items:center;gap:6px}
+#simpad input[type=range]{width:110px}
+#stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;background:var(--line);border-top:1px solid var(--line)}
+#stats div{background:var(--panel);padding:6px 6px 5px;text-align:center}
+#stats b{display:block;font:700 22px/1.1 "Barlow Condensed",sans-serif}
+#stats span{font-size:13px;color:var(--dim)}
+#ctl{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;padding:8px;background:var(--bg)}
+button{font:600 15px/1.1 Barlow,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:48px;padding:6px 4px;cursor:pointer}
+button:active{transform:scale(.97)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+button.hot{background:var(--green);color:#04210d;border-color:var(--green)}
+button.warn{background:var(--amber);color:#2a1d00;border-color:var(--amber)}
+button.blue{background:var(--blue);color:#001a33;border-color:var(--blue)}
+button:disabled{opacity:.4}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:flex-end;justify-content:center;z-index:10}
+.sheet.show{display:flex}
+.sheet>div{background:var(--panel);width:min(560px,100%);max-height:88vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));-webkit-user-select:text;user-select:text}
+.sheet h2{font:800 28px/1.05 "Barlow Condensed",sans-serif;margin:0 0 12px}
+.sheet h3{font:700 19px "Barlow Condensed";margin:18px 0 6px;color:var(--dim)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:8px;align-items:center;margin:8px 0}
+.row label{font-size:15px}
+input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px;width:100%}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.btns button{flex:1 1 120px}
+.note{font-size:14px;color:var(--dim);margin:6px 0}
+@media (orientation:landscape) and (max-height:600px){
+ #app{grid-template-columns:minmax(0,1fr) 300px;grid-template-rows:auto minmax(0,1fr) auto}
+ #bar{grid-column:1/3}#mapwrap{grid-row:2/4}#stats{grid-column:2;grid-row:2;align-content:start;grid-template-columns:repeat(3,minmax(0,1fr))}#ctl{grid-column:2;grid-row:3;grid-template-columns:repeat(3,1fr)}
+}
+@media (prefers-reduced-motion:reduce){button:active{transform:none}}
+</style>
+</head>
+<body>
+<div id="app">
+ <div id="bar">
+  <div id="leds"></div>
+  <div id="readout">
+   <div class="arrow" id="aL">◀</div>
+   <div style="text-align:center"><div id="xte">--</div><div id="pass">Set an AB line</div></div>
+   <div class="arrow" id="aR">▶</div>
+  </div>
+ </div>
+ <div id="mapwrap">
+  <canvas id="map"></canvas>
+  <div id="msg"></div>
+  <div id="mapbtns">
+   <button id="zin" aria-label="Zoom in">+</button>
+   <button id="zout" aria-label="Zoom out">−</button>
+   <button id="orient" aria-label="Map orientation" style="font-size:13px">HDG</button>
+  </div>
+  <div id="simpad">
+   <button id="sL" style="width:56px">◀</button>
+   <button id="sR" style="width:56px">▶</button>
+   <label>Speed <input id="sSpd" type="range" min="0" max="12" step="0.5" value="6"><b id="sSpdV">6</b> mph</label>
+   <button id="sAuto">Auto drive</button>
+  </div>
+ </div>
+ <div id="stats">
+  <div><b id="stSpd">0.0</b><span>mph</span></div>
+  <div><b id="stAc">0.00</b><span>acres</span></div>
+  <div><b id="stOv">0.00</b><span>overlap ac</span></div>
+  <div><b id="stAcc">--</b><span>GPS ± ft</span></div>
+  <div><b id="stImp">35</b><span>ft wide</span></div>
+ </div>
+ <div id="ctl">
+  <button id="bA">Set A</button>
+  <button id="bB" disabled>Set B</button>
+  <button id="bPaint">Paint off</button>
+  <button id="bNudge">Nudge</button>
+  <button id="bSrc">GPS</button>
+  <button id="bMenu">Setup</button>
+ </div>
+</div>
+
+<div class="sheet" id="shNudge"><div>
+ <h2>Line adjust</h2>
+ <p class="note">Moves the guidance lines left or right as seen from the cab.</p>
+ <div class="btns"><button id="nL">◀ Left</button><button id="nR">Right ▶</button></div>
+ <div class="btns"><button id="nSnap" class="blue">Snap line to me</button></div>
+ <div class="btns"><button id="nHead">A + current heading</button><button id="nHdgSet">A + typed heading</button></div>
+ <div class="row"><label for="nHdg">Heading for A + heading (degrees from north)</label><input id="nHdg" type="number" inputmode="decimal" value="0"></div>
+ <div class="btns"><button id="nClearAB">Clear AB line</button><button class="hot" data-close>Done</button></div>
+</div></div>
+
+<div class="sheet" id="shMenu"><div>
+ <h2>Setup</h2>
+ <h3>Implement</h3>
+ <div class="row"><label for="pSel">Profile</label><select id="pSel"></select></div>
+ <div class="row"><label for="pName">Name</label><input id="pName"></div>
+ <div class="row"><label for="pW">Working width (ft)</label><input id="pW" type="number" inputmode="decimal" step="0.5"></div>
+ <div class="row"><label for="pOv">Overlap per pass (in, negative = skip)</label><input id="pOv" type="number" inputmode="decimal"></div>
+ <div class="row"><label for="pBack">Implement behind antenna (ft)</label><input id="pBack" type="number" inputmode="decimal"></div>
+ <div class="row"><label for="pLat">Implement offset right (ft)</label><input id="pLat" type="number" inputmode="decimal"></div>
+ <div class="btns"><button id="pNew">New profile</button><button id="pDel">Delete profile</button></div>
+ <h3>Lightbar</h3>
+ <div class="row"><label for="oLed">Inches per light</label><input id="oLed" type="number" inputmode="decimal" min="0.5"></div>
+ <div class="row"><label for="oNudge">Nudge step (in)</label><input id="oNudge" type="number" inputmode="decimal"></div>
+ <h3>Simulator</h3>
+ <div class="row"><label for="oNoise">GPS noise</label><select id="oNoise"><option value="0">None (RTK-like)</option><option value="0.5">Small (0.5 m)</option><option value="2">Phone-like (2 m)</option></select></div>
+ <div class="btns"><button id="bDemo" class="blue">Run demo field</button></div>
+ <h3>Job</h3>
+ <div class="btns"><button id="bWake">Keep screen on</button><button id="bNewJob" class="warn">New job (clear coverage)</button></div>
+ <p class="note" id="info"></p>
+ <div class="btns"><button class="hot" data-close>Done</button></div>
+</div></div>
+
+<div class="sheet" id="shConfirm"><div>
+ <h2 id="cfT">Sure?</h2><p class="note" id="cfB"></p>
+ <div class="btns"><button data-close>Cancel</button><button id="cfOk" class="warn">Yes</button></div>
+</div></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const FT=0.3048,IN=0.0254,AC=4046.856,MPH=0.44704,R=6378137;
+const store={get(k,d){try{const v=localStorage.getItem('agg.'+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem('agg.'+k,JSON.stringify(v))}catch(e){}}};
+const wrap2pi=a=>((a%(2*Math.PI))+2*Math.PI)%(2*Math.PI);
+const wrapPi=a=>{a=wrap2pi(a);return a>Math.PI?a-2*Math.PI:a};
+const unit=h=>({x:Math.sin(h),y:Math.cos(h)});
+const rightOf=h=>({x:Math.cos(h),y:-Math.sin(h)});
+const dot=(a,b)=>a.x*b.x+a.y*b.y;
+const sub=(a,b)=>({x:a.x-b.x,y:a.y-b.y});
+const add=(a,b,s=1)=>({x:a.x+b.x*s,y:a.y+b.y*s});
+
+// ---------- settings ----------
+let profiles=store.get('profiles',[
+ {id:'p1',name:'Sprayer 35 ft',w:35,ov:0,back:8,lat:0},
+ {id:'p2',name:'Planter 30 ft',w:30,ov:0,back:12,lat:0},
+ {id:'p3',name:'Mower 15 ft',w:15,ov:6,back:6,lat:0}]);
+let opt=Object.assign({prof:'p1',led:2,nudge:2,noise:0.5,north:false,zoom:4},store.get('opt',{}));
+const prof=()=>profiles.find(p=>p.id===opt.prof)||profiles[0];
+const spacing=()=>Math.max(0.3,(prof().w*12-prof().ov)*IN);
+const saveSettings=()=>{store.set('profiles',profiles);store.set('opt',opt)};
+
+// ---------- job state ----------
+let job=store.get('job',null)||{origin:null,ab:null,nudge:0,strokes:[]};
+let cells=new Map(),covered=0,overlap=0,seq=0,ovCells=[];
+const CS=0.5;
+let covPath=new Path2D(),ovPath=new Path2D();
+let stroke=null,lastEdge=null;
+
+function toLocal(lat,lon){
+ if(!job.origin){job.origin={lat,lon};}
+ const o=job.origin;
+ return {x:(lon-o.lon)*Math.PI/180*R*Math.cos(o.lat*Math.PI/180),y:(lat-o.lat)*Math.PI/180*R};
+}
+function fromLocal(p){const o=job.origin;return{lat:o.lat+p.y/R*180/Math.PI,lon:o.lon+p.x/(R*Math.cos(o.lat*Math.PI/180))*180/Math.PI}}
+
+function rasterQuad(q){
+ seq++;
+ const xs=q.map(p=>p.x),ys=q.map(p=>p.y);
+ const x0=Math.floor(Math.min(...xs)/CS),x1=Math.floor(Math.max(...xs)/CS);
+ const y0=Math.floor(Math.min(...ys)/CS),y1=Math.floor(Math.max(...ys)/CS);
+ if((x1-x0)*(y1-y0)>40000)return;
+ for(let cy=y0;cy<=y1;cy++){const py=(cy+.5)*CS;
+  for(let cx=x0;cx<=x1;cx++){const px=(cx+.5)*CS;
+   let inside=false;
+   for(let i=0,j=3;i<4;j=i++){const a=q[i],b=q[j];if((a.y>py)!==(b.y>py)&&px<(b.x-a.x)*(py-a.y)/(b.y-a.y)+a.x)inside=!inside}
+   if(!inside)continue;
+   const k=cx+','+cy,c=cells.get(k);
+   if(c===undefined){cells.set(k,seq);covered++}
+   else if(c>0&&c<seq-4){cells.set(k,-1);overlap++;ovPath.rect(cx*CS,cy*CS,CS,CS)}
+  }}
+}
+function addQuad(l0,r0,l1,r1){
+ covPath.moveTo(l0.x,l0.y);covPath.lineTo(r0.x,r0.y);covPath.lineTo(r1.x,r1.y);covPath.lineTo(l1.x,l1.y);covPath.closePath();
+ rasterQuad([l0,r0,r1,l1]);
+}
+function rebuild(){
+ cells=new Map();covered=0;overlap=0;seq=0;covPath=new Path2D();ovPath=new Path2D();
+ for(const s of job.strokes)for(let i=1;i<s.length;i++){const a=s[i-1],b=s[i];addQuad({x:a[0],y:a[1]},{x:a[2],y:a[3]},{x:b[0],y:b[1]},{x:b[2],y:b[3]})}
+}
+rebuild();
+let saveT=0;const saveJob=(now)=>{if(now&&Date.now()-saveT<4000)return;saveT=Date.now();store.set('job',job)};
+
+// ---------- vehicle state ----------
+const V={pos:null,h:0,hValid:false,spd:0,acc:null,t:0,last:null,anchor:null};
+let paint=false,guide=null,prevPass=null,pendingA=null;
+
+function onFix(f){
+ const p=toLocal(f.lat,f.lon);
+ const now=f.t||Date.now();
+ if(f.speed!=null&&f.speed>=0)V.spd=f.speed;
+ else if(V.pos&&V.t){const dt=(now-V.t)/1000;if(dt>0)V.spd=V.spd*.6+Math.hypot(p.x-V.pos.x,p.y-V.pos.y)/dt*.4}
+ if(f.heading!=null&&!isNaN(f.heading)&&V.spd>0.7){V.h=f.heading*Math.PI/180;V.hValid=true;V.anchor=p}
+ else if(V.anchor){const d=sub(p,V.anchor);if(Math.hypot(d.x,d.y)>2){V.h=wrap2pi(Math.atan2(d.x,d.y));V.hValid=true;V.anchor=p}}
+ else V.anchor=p;
+ V.pos=p;V.acc=f.acc;V.t=now;
+ update();
+}
+function toolCenter(){
+ const P=prof(),f=unit(V.h),r=rightOf(V.h);
+ return add(add(V.pos,f,-P.back*FT),r,P.lat*FT);
+}
+function update(){
+ if(!V.pos)return;
+ const P=prof(),c=toolCenter(),r=rightOf(V.h),half=P.w*FT/2;
+ const L=add(c,r,-half),Rr=add(c,r,half);
+ if(paint&&V.hValid&&V.spd>0.3){
+  if(!stroke){stroke=[];job.strokes.push(stroke);lastEdge=null}
+  if(!lastEdge||Math.hypot(c.x-lastEdge.c.x,c.y-lastEdge.c.y)>0.8){
+   if(lastEdge)addQuad(lastEdge.L,lastEdge.R,L,Rr);
+   stroke.push([+L.x.toFixed(2),+L.y.toFixed(2),+Rr.x.toFixed(2),+Rr.y.toFixed(2)]);
+   lastEdge={c,L,R:Rr};saveJob(true);
+  }
+ }else{stroke=null;lastEdge=null}
+ guide=job.ab?computeGuide(c):null;
+ renderBar();renderStats();
+}
+function computeGuide(c){
+ const ab=job.ab,w=spacing(),rr=rightOf(ab.h),A=ab.a;
+ const d=dot(sub(c,A),rr),raw=(d-job.nudge)/w;
+ let k=Math.round(raw);
+ if(prevPass!=null&&Math.abs(raw-prevPass)<0.6)k=prevPass;
+ prevPass=k;
+ const rev=Math.cos(V.h-ab.h)<0,th=wrap2pi(rev?ab.h+Math.PI:ab.h);
+ const x=d-job.nudge-k*w,xte=rev?-x:x;
+ const lp=add(c,rr,-x),La=Math.max(3,V.spd*2),look=add(lp,unit(th),La);
+ const v=sub(look,c),lat=dot(v,rightOf(V.h)),curv=2*lat/Math.max(dot(v,v),.01);
+ return{k,xte,rev,th,x,curv,herr:wrapPi(V.h-th)};
+}
+
+// ---------- lightbar ----------
+const N=12,leds=[];
+for(let i=0;i<N*2+1;i++){const e=document.createElement('i');if(i===N)e.className='c';$('leds').appendChild(e);leds.push(e)}
+function renderBar(){
+ const g=guide;
+ leds.forEach((e,i)=>{e.className=i===N?'c':''});
+ $('aL').className='arrow';$('aR').className='arrow';
+ if(!g||!V.hValid){$('xte').innerHTML=g?'--':'--';$('pass').textContent=job.ab?'Waiting for heading':(pendingA?'Drive, then Set B':'Set an AB line');return}
+ const inch=g.xte/IN,a=Math.abs(inch);
+ const n=Math.min(N,Math.round(a/opt.led));
+ // lights show on the side to steer toward
+ const steerLeft=inch>0;
+ if(n===0)leds[N].className='on g';
+ for(let i=1;i<=n;i++){const idx=steerLeft?N-i:N+i;leds[idx].className='on '+(i<=3?'g':i<=8?'a':'r')}
+ if(a>=0.5*opt.led){(steerLeft?$('aL'):$('aR')).className='arrow on'}
+ $('xte').innerHTML=a>=120?(a/12).toFixed(1)+'<small>ft</small>':Math.round(a)+'<small>in</small>';
+ const k=g.k;$('pass').textContent=(k===0?'Pass 0 (AB)':'Pass '+Math.abs(k)+(k>0?' right':' left'))+(g.rev?' · B→A':' · A→B');
+}
+function renderStats(){
+ $('stSpd').textContent=(V.spd/MPH).toFixed(1);
+ $('stAc').textContent=(covered*CS*CS/AC).toFixed(2);
+ $('stOv').textContent=(overlap*CS*CS/AC).toFixed(2);
+ $('stAcc').textContent=V.acc==null?'--':(V.acc/FT).toFixed(V.acc<1?1:0);
+ $('stImp').textContent=prof().w;
+ $('bA').textContent=job.ab?'New A':'Set A';
+ $('bB').disabled=!pendingA;
+ $('bPaint').textContent=paint?'Paint on':'Paint off';$('bPaint').className=paint?'hot':'';
+}
+
+// ---------- map ----------
+const cv=$('map'),ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1;
+function resize(){DPR=Math.min(2,window.devicePixelRatio||1);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*DPR;cv.height=H*DPR}
+const ro=new ResizeObserver(resize);ro.observe(cv);
+let view={cx:0,cy:0};
+function draw(){
+ requestAnimationFrame(draw);
+ if(!W)return;
+ ctx.setTransform(DPR,0,0,DPR,0,0);
+ ctx.fillStyle='#2a2219';ctx.fillRect(0,0,W,H);
+ if(!V.pos){ctx.fillStyle='#9aa69c';ctx.font='17px Barlow';ctx.textAlign='center';ctx.fillText(src==='gps'?'Waiting for GPS…':'Starting…',W/2,H/2);return}
+ const s=opt.zoom,h=opt.north?0:V.h,t=V.pos;
+ const cx=W/2,cy=opt.north?H/2:H*0.68;
+ const co=Math.cos(h),si=Math.sin(h);
+ const T=[s*co,-s*si,-s*si,-s*co,cx-s*(t.x*co-t.y*si),cy+s*(t.x*si+t.y*co)];
+ ctx.setTransform(DPR*T[0],DPR*T[1],DPR*T[2],DPR*T[3],DPR*T[4],DPR*T[5]);
+ // grid every 10 m
+ const reach=Math.hypot(W,H)/s;
+ ctx.lineWidth=1/s;ctx.strokeStyle='rgba(255,255,255,.05)';ctx.beginPath();
+ const gx0=Math.floor((t.x-reach)/10)*10,gy0=Math.floor((t.y-reach)/10)*10;
+ for(let x=gx0;x<t.x+reach;x+=10){ctx.moveTo(x,t.y-reach);ctx.lineTo(x,t.y+reach)}
+ for(let y=gy0;y<t.y+reach;y+=10){ctx.moveTo(t.x-reach,y);ctx.lineTo(t.x+reach,y)}
+ ctx.stroke();
+ ctx.fillStyle='rgba(61,220,104,.55)';ctx.fill(covPath);
+ ctx.fillStyle='rgba(255,59,48,.7)';ctx.fill(ovPath);
+ // AB lines
+ if(job.ab){
+  const ab=job.ab,w=spacing(),u=unit(ab.h),rr=rightOf(ab.h);
+  const k0=guide?guide.k:0;
+  for(let k=k0-4;k<=k0+4;k++){
+   const base=add(ab.a,rr,job.nudge+k*w),al=dot(sub(t,base),u);
+   const c=add(base,u,al),p1=add(c,u,-reach),p2=add(c,u,reach);
+   ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
+   if(k===k0){ctx.strokeStyle='#ffb000';ctx.lineWidth=3/s}else{ctx.strokeStyle=k===0?'rgba(58,160,255,.8)':'rgba(255,255,255,.35)';ctx.lineWidth=1.5/s}
+   ctx.stroke();
+  }
+  ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(ab.a.x,ab.a.y,6/s,0,7);ctx.fill();
+  if(ab.b){ctx.beginPath();ctx.arc(ab.b.x,ab.b.y,6/s,0,7);ctx.fill()}
+ }
+ if(pendingA){ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(pendingA.x,pendingA.y,7/s,0,7);ctx.fill();
+  if(V.pos){ctx.setLineDash([6/s,6/s]);ctx.strokeStyle='#3aa0ff';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(pendingA.x,pendingA.y);ctx.lineTo(V.pos.x,V.pos.y);ctx.stroke();ctx.setLineDash([])}}
+ // implement
+ const P=prof(),c=toolCenter(),r=rightOf(V.h),f=unit(V.h),half=P.w*FT/2;
+ const L=add(c,r,-half),Rr=add(c,r,half);
+ ctx.strokeStyle=paint?'#3ddc68':'#e8e8e8';ctx.lineWidth=5/s;ctx.lineCap='round';
+ ctx.beginPath();ctx.moveTo(L.x,L.y);ctx.lineTo(Rr.x,Rr.y);ctx.stroke();
+ ctx.strokeStyle='#888';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(V.pos.x,V.pos.y);ctx.stroke();
+ // accuracy circle
+ if(V.acc){ctx.strokeStyle='rgba(58,160,255,.5)';ctx.lineWidth=1.5/s;ctx.beginPath();ctx.arc(t.x,t.y,V.acc,0,7);ctx.stroke()}
+ // tractor
+ const tw=2.4,tl=4.2,bk=add(t,f,-tl*0.35),fr=add(t,f,tl*0.65);
+ const q=[add(bk,r,-tw/2),add(bk,r,tw/2),add(add(fr,r,tw*0.3),f,0),add(fr,r,-tw*0.3)];
+ ctx.fillStyle='#ffb000';ctx.strokeStyle='#000';ctx.lineWidth=1/s;ctx.beginPath();q.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fill();ctx.stroke();
+ // heading tick
+ ctx.setTransform(DPR,0,0,DPR,0,0);
+ ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(8,8,74,28);ctx.fillStyle='#fff';ctx.font='600 15px Barlow';ctx.textAlign='left';
+ ctx.fillText((opt.north?'N↑ ':'')+Math.round(V.h*180/Math.PI)%360+'°',16,27);
+ // scale bar 10 m / ft
+ const bar=Math.max(10,Math.min(200,Math.round(80/s/FT/10)*10));ctx.fillRect(10,H-14,bar*FT*s,3);ctx.fillText(bar+' ft',12,H-20);
+}
+requestAnimationFrame(draw);
+
+// pinch + buttons zoom
+const setZoom=z=>{opt.zoom=Math.max(0.3,Math.min(40,z));saveSettings()};
+$('zin').onclick=()=>setZoom(opt.zoom*1.4);
+$('zout').onclick=()=>setZoom(opt.zoom/1.4);
+$('orient').onclick=()=>{opt.north=!opt.north;$('orient').textContent=opt.north?'N↑':'HDG';saveSettings()};
+$('orient').textContent=opt.north?'N↑':'HDG';
+const pts=new Map();let pinch0=null;
+cv.addEventListener('pointerdown',e=>{pts.set(e.pointerId,e);if(pts.size===2){const[a,b]=[...pts.values()];pinch0={d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),z:opt.zoom}}});
+cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,e);if(pts.size===2&&pinch0){const[a,b]=[...pts.values()];setZoom(pinch0.z*Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)/pinch0.d)}});
+const up=e=>{pts.delete(e.pointerId);if(pts.size<2)pinch0=null};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+cv.addEventListener('wheel',e=>{e.preventDefault();setZoom(opt.zoom*(e.deltaY<0?1.15:1/1.15))},{passive:false});
+
+// ---------- sources ----------
+let src='gps',watchId=null,simT=null;
+const msg=t=>{$('msg').textContent=t||'';$('msg').className=t?'show':''};
+function startGPS(){
+ stopSim();src='gps';$('bSrc').textContent='GPS';$('bSrc').className='';$('simpad').className='';
+ if(!('geolocation' in navigator)){msg('This browser has no location. Use the simulator.');return}
+ msg('Waiting for GPS… allow location when asked.');
+ watchId=navigator.geolocation.watchPosition(p=>{msg('');const c=p.coords;onFix({lat:c.latitude,lon:c.longitude,acc:c.accuracy,speed:c.speed,heading:c.heading,t:p.timestamp})},
+  e=>{msg(e.code===1?'Location is blocked here. Open this page directly in Safari and allow location, or tap GPS to switch to the simulator.':'GPS error: '+e.message)},
+  {enableHighAccuracy:true,maximumAge:0,timeout:20000});
+}
+function stopGPS(){if(watchId!=null)navigator.geolocation.clearWatch(watchId);watchId=null}
+const S={x:0,y:0,h:0,steer:0,auto:false,dir:1,target:0,len:250};
+function gauss(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function startSim(){
+ stopGPS();src='sim';$('bSrc').textContent='Sim';$('bSrc').className='blue';$('simpad').className='show';msg('');
+ if(!job.origin)job.origin={lat:44.9429,lon:-123.0351};
+ if(V.pos){S.x=V.pos.x;S.y=V.pos.y;S.h=V.h}
+ clearInterval(simT);let last=performance.now();
+ simT=setInterval(()=>{
+  const now=performance.now(),dt=Math.min(.5,(now-last)/1000);last=now;
+  const v=+$('sSpd').value*MPH;
+  let curv=S.steer;
+  if(S.auto&&job.ab&&V.pos){curv=autoCurv()}
+  curv=Math.max(-0.2,Math.min(0.2,curv));
+  S.h=wrap2pi(S.h+v*curv*dt);S.x+=Math.sin(S.h)*v*dt;S.y+=Math.cos(S.h)*v*dt;
+  const n=+opt.noise,ll=fromLocal({x:S.x+gauss()*n*0.15,y:S.y+gauss()*n*0.15});
+  onFix({lat:ll.lat,lon:ll.lon,acc:n?n*1.5:0.03,speed:v,heading:v>0.2?S.h*180/Math.PI:null,t:Date.now()});
+ },100);
+}
+function stopSim(){clearInterval(simT);simT=null;S.auto=false;$('sAuto').className=''}
+function autoCurv(){
+ // serpentine: follow pass S.target in direction S.dir, turn at field ends
+ const ab=job.ab,w=spacing(),u=unit(ab.h),rr=rightOf(ab.h),p={x:S.x,y:S.y};
+ const P=prof(),tc=add(add(p,unit(S.h),-P.back*FT),rightOf(S.h),P.lat*FT);
+ const along=dot(sub(tc,ab.a),u);
+ if(S.dir>0&&along>S.len||S.dir<0&&along<0){S.dir=-S.dir;S.target+=1}
+ const th=S.dir>0?ab.h:ab.h+Math.PI;
+ const base=add(ab.a,rr,job.nudge+S.target*w),lp=add(base,u,dot(sub(tc,base),u));
+ const La=Math.max(4,+$('sSpd').value*MPH*2),look=add(lp,unit(th),La);
+ const v=sub(look,tc),lat=dot(v,rightOf(S.h));
+ const ahead=dot(v,unit(S.h));
+ if(ahead<0)return lat>=0?0.2:-0.2;
+ return 2*lat/Math.max(dot(v,v),.01);
+}
+$('bSrc').onclick=()=>src==='gps'?startSim():startGPS();
+const hold=(el,val)=>{const on=e=>{e.preventDefault();S.steer=val;S.auto=false;$('sAuto').className=''},off=()=>{S.steer=0};
+ el.addEventListener('pointerdown',on);el.addEventListener('pointerup',off);el.addEventListener('pointerleave',off);el.addEventListener('pointercancel',off)};
+hold($('sL'),-0.08);hold($('sR'),0.08);
+$('sSpd').oninput=()=>$('sSpdV').textContent=$('sSpd').value;
+$('sAuto').onclick=()=>{if(!job.ab){msg('Set an AB line first, or run the demo from Setup.');return}
+ S.auto=!S.auto;$('sAuto').className=S.auto?'hot':'';
+ if(S.auto){const w=spacing(),d=dot(sub(toolCenter(),job.ab.a),rightOf(job.ab.h));S.target=Math.round((d-job.nudge)/w);S.dir=Math.cos(V.h-job.ab.h)<0?-1:1}};
+
+// ---------- AB controls ----------
+$('bA').onclick=()=>{
+ if(!V.pos){msg('No position yet.');return}
+ const go=()=>{pendingA=toolCenter();job.ab=null;prevPass=null;job.nudge=0;update();msg('A set. Drive along the line and tap Set B, or use Nudge → A + heading.');setTimeout(()=>msg(''),5000)};
+ job.ab?confirmBox('Start a new AB line?','The current line will be replaced. Coverage is kept.',go):go();
+};
+$('bB').onclick=()=>{
+ if(!pendingA||!V.pos)return;
+ const b=toolCenter(),d=sub(b,pendingA);
+ if(Math.hypot(d.x,d.y)<10){msg('Drive at least 33 ft from A before setting B.');return}
+ job.ab={a:pendingA,b,h:wrap2pi(Math.atan2(d.x,d.y))};pendingA=null;job.nudge=0;prevPass=null;msg('');saveJob();update();
+};
+function abHeading(deg){
+ const a=pendingA||(V.pos?toolCenter():null);if(!a){msg('No position yet.');return}
+ job.ab={a,h:wrap2pi(deg*Math.PI/180)};pendingA=null;job.nudge=0;prevPass=null;saveJob();update();close();
+}
+$('nHead').onclick=()=>abHeading(V.h*180/Math.PI);
+$('nHdgSet').onclick=()=>abHeading(+$('nHdg').value||0);
+const nudge=dir=>{if(!job.ab)return;const step=opt.nudge*IN*dir,rev=Math.cos(V.h-job.ab.h)<0;job.nudge+=rev?-step:step;saveJob();update()};
+$('nL').onclick=()=>nudge(-1);$('nR').onclick=()=>nudge(1);
+$('nSnap').onclick=()=>{if(guide){job.nudge+=guide.x;saveJob();update()}};
+$('nClearAB').onclick=()=>{job.ab=null;pendingA=null;saveJob();update();close()};
+$('bPaint').onclick=()=>{paint=!paint;update();renderStats()};
+
+// ---------- sheets ----------
+const open=id=>{$(id).classList.add('show')};
+function close(){document.querySelectorAll('.sheet').forEach(s=>s.classList.remove('show'))}
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);
+document.querySelectorAll('.sheet').forEach(s=>s.addEventListener('click',e=>{if(e.target===s)close()}));
+let cfFn=null;
+function confirmBox(t,b,fn){$('cfT').textContent=t;$('cfB').textContent=b;cfFn=fn;open('shConfirm')}
+$('cfOk').onclick=()=>{close();cfFn&&cfFn()};
+$('bNudge').onclick=()=>open('shNudge');
+$('bMenu').onclick=()=>{fillMenu();open('shMenu')};
+
+function fillMenu(){
+ $('pSel').innerHTML=profiles.map(p=>'<option value="'+p.id+'"></option>').join('');
+ [...$('pSel').options].forEach((o,i)=>o.textContent=profiles[i].name);
+ $('pSel').value=prof().id;
+ const P=prof();$('pName').value=P.name;$('pW').value=P.w;$('pOv').value=P.ov;$('pBack').value=P.back;$('pLat').value=P.lat;
+ $('oLed').value=opt.led;$('oNudge').value=opt.nudge;$('oNoise').value=String(opt.noise);
+ $('info').textContent='Pass spacing '+(spacing()/FT).toFixed(2)+' ft. Job: '+job.strokes.length+' painted runs. Settings and the job are saved in this browser.';
+}
+$('pSel').onchange=()=>{opt.prof=$('pSel').value;prevPass=null;saveSettings();fillMenu();update();renderStats()};
+const bindP=(id,key,num)=>$(id).oninput=()=>{const P=prof();let v=$(id).value;if(num){v=parseFloat(v);if(isNaN(v))return}P[key]=v;saveSettings();if(key==='name')[...$('pSel').options].find(o=>o.value===P.id).textContent=v;update();renderStats()};
+bindP('pName','name');bindP('pW','w',1);bindP('pOv','ov',1);bindP('pBack','back',1);bindP('pLat','lat',1);
+$('oLed').oninput=()=>{const v=parseFloat($('oLed').value);if(v>0){opt.led=v;saveSettings()}};
+$('oNudge').oninput=()=>{const v=parseFloat($('oNudge').value);if(v>0){opt.nudge=v;saveSettings()}};
+$('oNoise').onchange=()=>{opt.noise=+$('oNoise').value;saveSettings()};
+$('pNew').onclick=()=>{const p={id:'p'+Date.now(),name:'New implement',w:20,ov:0,back:8,lat:0};profiles.push(p);opt.prof=p.id;saveSettings();fillMenu();update()};
+$('pDel').onclick=()=>{if(profiles.length<2)return;confirmBox('Delete '+prof().name+'?','This profile will be removed.',()=>{profiles=profiles.filter(p=>p.id!==opt.prof);opt.prof=profiles[0].id;saveSettings();update();renderStats()})};
+$('bNewJob').onclick=()=>confirmBox('Start a new job?','Coverage, acres and the AB line will be cleared.',()=>{job={origin:null,ab:null,nudge:0,strokes:[]};stroke=null;lastEdge=null;pendingA=null;prevPass=null;rebuild();if(src==='sim'){job.origin={lat:44.9429,lon:-123.0351};S.x=S.y=0;V.pos=null}saveJob();update();renderStats()});
+$('bDemo').onclick=()=>{
+ close();job={origin:{lat:44.9429,lon:-123.0351},ab:null,nudge:0,strokes:[]};stroke=null;lastEdge=null;pendingA=null;prevPass=null;rebuild();
+ V.pos=null;V.anchor=null;V.hValid=false;S.x=0;S.y=-20;S.h=0.05;
+ job.ab={a:{x:0,y:0},h:0};startSim();$('sSpd').value=8;$('sSpdV').textContent='8';
+ S.auto=true;S.target=0;S.dir=1;$('sAuto').className='hot';paint=true;opt.zoom=2.2;saveJob();renderStats();
+};
+
+// ---------- wake lock ----------
+let lock=null,wantLock=false;
+async function getLock(){try{if('wakeLock' in navigator){lock=await navigator.wakeLock.request('screen');$('bWake').textContent='Screen stays on';$('bWake').className='hot';lock.addEventListener('release',()=>{$('bWake').textContent='Keep screen on';$('bWake').className=''})}else $('bWake').textContent='Not supported here'}catch(e){$('bWake').textContent='Blocked here'}}
+$('bWake').onclick=()=>{wantLock=true;getLock()};
+document.addEventListener('visibilitychange',()=>{if(wantLock&&document.visibilityState==='visible')getLock()});
+// ask for the lock on the first tap anywhere
+document.addEventListener('pointerdown',function once(){document.removeEventListener('pointerdown',once);wantLock=true;getLock()},{once:true});
+
+renderStats();renderBar();
+startGPS();
+window.__ag={job,V,S,get guide(){return guide},get covered(){return covered},get overlap(){return overlap}};
+}
+</script>
+</body>
+</html>
