@@ -34,6 +34,7 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 #msg.show{display:block}
 #mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px}
 #mapbtns button{width:48px;height:48px;padding:0;font-size:22px;background:rgba(0,0,0,.62)}
+#mapbtns button.hot{background:var(--green);color:#04210d}
 #simpad{position:absolute;left:10px;bottom:10px;display:none;gap:8px;align-items:center;background:rgba(0,0,0,.62);padding:8px;border-radius:12px;flex-wrap:wrap;max-width:calc(100% - 80px)}
 #simpad.show{display:flex}
 #simpad label{font-size:14px;color:var(--dim);display:flex;align-items:center;gap:6px}
@@ -87,6 +88,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
    <button id="zin" aria-label="Zoom in">+</button>
    <button id="zout" aria-label="Zoom out">−</button>
    <button id="orient" aria-label="Map orientation" style="font-size:13px">HDG</button>
+   <button id="sat" aria-label="Satellite imagery" aria-pressed="false" style="font-size:13px">SAT</button>
   </div>
   <div id="simpad">
    <button id="sL" style="width:56px">◀</button>
@@ -140,6 +142,10 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
  <h3>Lightbar</h3>
  <div class="row"><label for="oLed">Inches per light</label><input id="oLed" type="number" inputmode="decimal" min="0.5"></div>
  <div class="row"><label for="oNudge">Nudge step (in)</label><input id="oNudge" type="number" inputmode="decimal"></div>
+ <h3>Satellite imagery</h3>
+ <div class="row"><label for="oImg">Imagery</label><select id="oImg"><option value="off">Off</option><option value="usgs">USGS (public domain)</option><option value="esri">Esri World Imagery</option></select></div>
+ <div class="row"><label for="oImgA">Imagery brightness</label><input id="oImgA" type="range" min="0.2" max="1" step="0.05"></div>
+ <p class="note">Needs a data connection; tiles you have viewed stay in the browser cache for a while. USGS is free to use but blurrier in some areas. Esri is often sharper and is for non-commercial use with attribution. Imagery can be off by several feet, so trust the guidance lines, not the photo.</p>
  <h3>Simulator</h3>
  <div class="row"><label for="oNoise">GPS noise</label><select id="oNoise"><option value="0">None (RTK-like)</option><option value="0.5">Small (0.5 m)</option><option value="2">Phone-like (2 m)</option></select></div>
  <p class="note">Demos drive an odd-shaped field on their own, turning at the ends.</p>
@@ -235,7 +241,7 @@ let profiles=store.get('profiles',[
  {id:'p1',name:'Sprayer 35 ft',w:35,ov:0,back:8,lat:0},
  {id:'p2',name:'Planter 30 ft',w:30,ov:0,back:12,lat:0},
  {id:'p3',name:'Mower 15 ft',w:15,ov:6,back:6,lat:0}]);
-let opt=Object.assign({prof:'p1',led:2,nudge:2,noise:0.5,north:false,zoom:4,mode:'ab'},store.get('opt',{}));
+let opt=Object.assign({prof:'p1',led:2,nudge:2,noise:0.5,north:false,zoom:4,mode:'ab',img:'off',imgSrc:'usgs',imgA:0.85},store.get('opt',{}));
 if(!MODES[opt.mode])opt.mode='ab';
 const prof=()=>profiles.find(p=>p.id===opt.prof)||profiles[0];
 const spacing=()=>Math.max(0.3,(prof().w*12-prof().ov)*IN);
@@ -406,6 +412,59 @@ let W=0,H=0,DPR=1;
 function resize(){DPR=Math.min(2,window.devicePixelRatio||1);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*DPR;cv.height=H*DPR}
 const ro=new ResizeObserver(resize);ro.observe(cv);
 let offCache={key:'',polys:[]};
+// ---------- satellite imagery (Web Mercator tiles warped into the local plane) ----------
+const IMG={
+ usgs:{url:(z,x,y)=>'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/'+z+'/'+y+'/'+x,max:16,credit:'Imagery: USGS The National Map'},
+ esri:{url:(z,x,y)=>'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+z+'/'+y+'/'+x,max:19,credit:'Powered by Esri · Esri, Maxar, Earthstar Geographics'}
+};
+const tiles=new Map();let tileErr=0;
+function getTile(src,z,x,y,load){
+ const k=src+'/'+z+'/'+x+'/'+y;let t=tiles.get(k);
+ if(t){tiles.delete(k);tiles.set(k,t);return t}
+ if(!load)return null;
+ t={ok:false,bad:false,img:new Image()};
+ t.img.onload=()=>{t.ok=true};t.img.onerror=()=>{t.bad=true;tileErr++};
+ t.img.src=IMG[src].url(z,x,y);tiles.set(k,t);
+ while(tiles.size>600)tiles.delete(tiles.keys().next().value);
+ return t;
+}
+const lon2tx=(lon,n)=>(lon+180)/360*n;
+const lat2ty=(lat,n)=>{const r=lat*Math.PI/180;return(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n};
+const tx2lon=(x,n)=>x/n*360-180;
+const ty2lat=(y,n)=>Math.atan(Math.sinh(Math.PI*(1-2*y/n)))*180/Math.PI;
+const llLocal=(lat,lon)=>{const o=job.origin;return{x:(lon-o.lon)*Math.PI/180*R*Math.cos(o.lat*Math.PI/180),y:(lat-o.lat)*Math.PI/180*R}};
+// Draw a 256 px tile image (or a sub-square of an ancestor) onto tile (z,x,y) with an affine fit to its corners.
+function drawTile(img,sx,sy,sw,z,x,y){
+ const n=2**z,w=tx2lon(x,n),e=tx2lon(x+1,n),nn=ty2lat(y,n),ss=ty2lat(y+1,n);
+ const NW=llLocal(nn,w),NE=llLocal(nn,e),SW=llLocal(ss,w);
+ ctx.save();
+ ctx.transform((NE.x-NW.x)/256,(NE.y-NW.y)/256,(SW.x-NW.x)/256,(SW.y-NW.y)/256,NW.x,NW.y);
+ ctx.drawImage(img,sx,sy,sw,sw,-0.3,-0.3,256.6,256.6);
+ ctx.restore();
+}
+function drawImagery(t,s,reach){
+ const src=opt.imgSrc,def=IMG[src];if(!def||!job.origin)return;
+ const c=fromLocal(t),lat=c.lat;
+ // tile zoom where one tile pixel is about one device pixel
+ let z=Math.ceil(Math.log2(156543.034*Math.cos(lat*Math.PI/180)*s*DPR/1.0));
+ z=Math.max(3,Math.min(def.max,z));
+ const a=fromLocal({x:t.x-reach,y:t.y-reach}),b=fromLocal({x:t.x+reach,y:t.y+reach});
+ let n,x0,x1,y0,y1;
+ for(;;){n=2**z;x0=Math.floor(lon2tx(a.lon,n));x1=Math.floor(lon2tx(b.lon,n));y0=Math.floor(lat2ty(b.lat,n));y1=Math.floor(lat2ty(a.lat,n));
+  if((x1-x0+1)*(y1-y0+1)<=80||z<=3)break;z--}
+ ctx.globalAlpha=opt.imgA;
+ for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+  const tl=getTile(src,z,x,y,true);
+  if(tl.ok){drawTile(tl.img,0,0,256,z,x,y);continue}
+  // fall back to the nearest loaded ancestor, cropped
+  for(let d=1;d<=5&&z-d>=0;d++){
+   const f=2**d,an=getTile(src,z-d,Math.floor(x/f),Math.floor(y/f),false);
+   if(an&&an.ok){const sw=256/f;drawTile(an.img,(x%f)*sw,(y%f)*sw,sw,z,x,y);break}
+  }
+ }
+ ctx.globalAlpha=1;
+}
+function setImg(on){opt.img=on?opt.imgSrc:'off';$('sat').className=on?'hot':'';$('sat').setAttribute('aria-pressed',on);saveSettings()}
 function polyPath(pts){ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y))}
 function draw(){
  requestAnimationFrame(draw);
@@ -418,6 +477,7 @@ function draw(){
  const co=Math.cos(h),si=Math.sin(h);
  ctx.setTransform(DPR*s*co,-DPR*s*si,-DPR*s*si,-DPR*s*co,DPR*(cx-s*(t.x*co-t.y*si)),DPR*(cy+s*(t.x*si+t.y*co)));
  const reach=Math.hypot(W,H)/s;
+ if(opt.img!=='off')drawImagery(t,s,reach);
  ctx.lineWidth=1/s;ctx.strokeStyle='rgba(255,255,255,.05)';ctx.beginPath();
  const gx0=Math.floor((t.x-reach)/10)*10,gy0=Math.floor((t.y-reach)/10)*10;
  for(let x=gx0;x<t.x+reach;x+=10){ctx.moveTo(x,t.y-reach);ctx.lineTo(x,t.y+reach)}
@@ -470,6 +530,7 @@ function draw(){
  ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(8,8,74,28);ctx.fillStyle='#fff';ctx.font='600 15px Barlow';ctx.textAlign='left';
  ctx.fillText((opt.north?'N↑ ':'')+Math.round(V.h*180/Math.PI)%360+'°',16,27);
  const bar=Math.max(10,Math.min(200,Math.round(80/s/FT/10)*10));ctx.fillRect(10,H-14,bar*FT*s,3);ctx.fillText(bar+' ft',12,H-20);
+ if(opt.img!=='off'){const cr=IMG[opt.imgSrc].credit;ctx.font='11px Barlow';ctx.textAlign='right';const tw=ctx.measureText(cr).width;ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(W-tw-10,H-17,tw+8,15);ctx.fillStyle='#ddd';ctx.fillText(cr,W-6,H-6)}
 }
 requestAnimationFrame(draw);
 
@@ -478,6 +539,8 @@ $('zin').onclick=()=>setZoom(opt.zoom*1.4);
 $('zout').onclick=()=>setZoom(opt.zoom/1.4);
 $('orient').onclick=()=>{opt.north=!opt.north;$('orient').textContent=opt.north?'N↑':'HDG';saveSettings()};
 $('orient').textContent=opt.north?'N↑':'HDG';
+$('sat').onclick=()=>setImg(opt.img==='off');
+setImg(opt.img!=='off');
 const pts=new Map();let pinch0=null;
 cv.addEventListener('pointerdown',e=>{pts.set(e.pointerId,e);if(pts.size===2){const[a,b]=[...pts.values()];pinch0={d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),z:opt.zoom}}});
 cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,e);if(pts.size===2&&pinch0){const[a,b]=[...pts.values()];setZoom(pinch0.z*Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)/pinch0.d)}});
@@ -626,7 +689,7 @@ function fillMenu(){
  [...$('pSel').options].forEach((o,i)=>o.textContent=profiles[i].name);
  $('pSel').value=prof().id;
  const P=prof();$('pName').value=P.name;$('pW').value=P.w;$('pOv').value=P.ov;$('pBack').value=P.back;$('pLat').value=P.lat;
- $('oLed').value=opt.led;$('oNudge').value=opt.nudge;$('oNoise').value=String(opt.noise);
+ $('oImg').value=opt.img;$('oImgA').value=opt.imgA;$('oLed').value=opt.led;$('oNudge').value=opt.nudge;$('oNoise').value=String(opt.noise);
  $('info').textContent='Pass spacing '+(spacing()/FT).toFixed(2)+' ft. Job: '+job.strokes.length+' painted passes. Settings and the job are saved in this browser.';
 }
 $('pSel').onchange=()=>{opt.prof=$('pSel').value;prevPass=null;offCache.key='';saveSettings();fillMenu();update();renderStats()};
@@ -634,6 +697,8 @@ const bindP=(id,key,num)=>$(id).oninput=()=>{const P=prof();let v=$(id).value;if
 bindP('pName','name');bindP('pW','w',1);bindP('pOv','ov',1);bindP('pBack','back',1);bindP('pLat','lat',1);
 $('oLed').oninput=()=>{const v=parseFloat($('oLed').value);if(v>0){opt.led=v;saveSettings()}};
 $('oNudge').oninput=()=>{const v=parseFloat($('oNudge').value);if(v>0){opt.nudge=v;saveSettings()}};
+$('oImg').onchange=()=>{const v=$('oImg').value;if(v!=='off')opt.imgSrc=v;setImg(v!=='off')};
+$('oImgA').oninput=()=>{opt.imgA=+$('oImgA').value;saveSettings()};
 $('oNoise').onchange=()=>{opt.noise=+$('oNoise').value;saveSettings()};
 $('pNew').onclick=()=>{const p={id:'p'+Date.now(),name:'New implement',w:20,ov:0,back:8,lat:0};profiles.push(p);opt.prof=p.id;saveSettings();fillMenu();update()};
 $('pDel').onclick=()=>{if(profiles.length<2)return;confirmBox('Delete '+prof().name+'?','This profile will be removed.',()=>{profiles=profiles.filter(p=>p.id!==opt.prof);opt.prof=profiles[0].id;saveSettings();update();renderStats()})};
