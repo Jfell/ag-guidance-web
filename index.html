@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Field guidance</title>
-<meta name="claude:search" content="A browser GPS guidance prototype for farm field work, like a tractor lightbar. Set an AB line, pick an implement width, and follow parallel passes with a lightbar that shows cross-track error in inches while a map paints covered ground and counts acres and overlap. Includes a simulator that drives a demo field.">
+<meta name="claude:search" content="A browser GPS guidance prototype for farm field work, like a tractor lightbar. Pick straight AB, curve AB, last pass or pivot circle guidance and an implement width, then follow passes with a lightbar that shows cross-track error in inches while a map paints covered ground and counts acres and overlap. Includes a simulator that drives a demo field.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -60,6 +60,8 @@ button:disabled{opacity:.4}
 input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px;width:100%}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .btns button{flex:1 1 120px}
+.seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.seg button.on{background:var(--amber);color:#2a1d00;border-color:var(--amber)}
 .note{font-size:14px;color:var(--dim);margin:6px 0}
 @media (orientation:landscape) and (max-height:600px){
  #app{grid-template-columns:minmax(0,1fr) 300px;grid-template-rows:auto minmax(0,1fr) auto}
@@ -104,20 +106,25 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
   <button id="bA">Set A</button>
   <button id="bB" disabled>Set B</button>
   <button id="bPaint">Paint off</button>
-  <button id="bNudge">Nudge</button>
+  <button id="bNudge">Lines</button>
   <button id="bSrc">GPS</button>
   <button id="bMenu">Setup</button>
  </div>
 </div>
 
 <div class="sheet" id="shNudge"><div>
- <h2>Line adjust</h2>
+ <h2>Guidance lines</h2>
+ <div id="modes" class="seg"></div>
+ <p class="note" id="modeHelp"></p>
+ <h3>Adjust</h3>
  <p class="note">Moves the guidance lines left or right as seen from the cab.</p>
  <div class="btns"><button id="nL">◀ Left</button><button id="nR">Right ▶</button></div>
  <div class="btns"><button id="nSnap" class="blue">Snap line to me</button></div>
+ <div id="abExtra">
  <div class="btns"><button id="nHead">A + current heading</button><button id="nHdgSet">A + typed heading</button></div>
  <div class="row"><label for="nHdg">Heading for A + heading (degrees from north)</label><input id="nHdg" type="number" inputmode="decimal" value="0"></div>
- <div class="btns"><button id="nClearAB">Clear AB line</button><button class="hot" data-close>Done</button></div>
+ </div>
+ <div class="btns"><button id="nClearAB">Clear this line</button><button class="hot" data-close>Done</button></div>
 </div></div>
 
 <div class="sheet" id="shMenu"><div>
@@ -135,7 +142,9 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
  <div class="row"><label for="oNudge">Nudge step (in)</label><input id="oNudge" type="number" inputmode="decimal"></div>
  <h3>Simulator</h3>
  <div class="row"><label for="oNoise">GPS noise</label><select id="oNoise"><option value="0">None (RTK-like)</option><option value="0.5">Small (0.5 m)</option><option value="2">Phone-like (2 m)</option></select></div>
- <div class="btns"><button id="bDemo" class="blue">Run demo field</button></div>
+ <p class="note">Demos drive an odd-shaped field on their own, turning at the ends.</p>
+ <div class="btns"><button id="dAB" class="blue">Demo straight AB</button><button id="dCurve" class="blue">Demo curve AB</button></div>
+ <div class="btns"><button id="dLast" class="blue">Demo last pass</button></div>
  <h3>Job</h3>
  <div class="btns"><button id="bWake">Keep screen on</button><button id="bNewJob" class="warn">New job (clear coverage)</button></div>
  <p class="note" id="info"></p>
@@ -159,26 +168,93 @@ const rightOf=h=>({x:Math.cos(h),y:-Math.sin(h)});
 const dot=(a,b)=>a.x*b.x+a.y*b.y;
 const sub=(a,b)=>({x:a.x-b.x,y:a.y-b.y});
 const add=(a,b,s=1)=>({x:a.x+b.x*s,y:a.y+b.y*s});
+const len=v=>Math.hypot(v.x,v.y);
+const hdgOf=v=>wrap2pi(Math.atan2(v.x,v.y));
+
+// ---------- modes ----------
+const MODES={
+ ab:{name:'Straight AB',a:'Set A',b:'Set B',help:'Straight parallel passes. Tap Set A, drive at least 33 ft, tap Set B. Or set A and use a heading.'},
+ curve:{name:'Curve AB',a:'Start curve',b:'End curve',help:'Like Raven Fixed Contour or Deere AB Curves. Tap Start curve, drive your curved first pass, tap End curve. Every pass is that curve shifted one width.'},
+ last:{name:'Last pass',a:'New pass',b:'',help:'Like Raven Last Pass or Deere Adaptive Curves. Paint a pass, turn around, and the lightbar follows the edge of the nearest pass you already drove. Good for odd fields and dodging obstacles. Paint must be on to record passes.'},
+ circle:{name:'Pivot circle',a:'Start arc',b:'End arc',help:'Like Raven Circle Pivot or Deere Circle Track. Tap Start arc, drive part of a pivot track (100 ft or more), tap End arc. Passes are rings around the fitted center.'}
+};
+
+// ---------- polyline helpers ----------
+function resample(pts,step){
+ if(pts.length<2)return pts.slice();
+ const out=[pts[0]];let carry=0;
+ for(let i=1;i<pts.length;i++){let a=pts[i-1];const b=pts[i];let seg=len(sub(b,a));
+  while(carry+seg>=step){const t=(step-carry)/seg;a=add(a,sub(b,a),t);out.push(a);seg=len(sub(b,a));carry=0}
+  carry+=seg}
+ if(len(sub(pts[pts.length-1],out[out.length-1]))>step*0.3)out.push(pts[pts.length-1]);
+ return out;
+}
+function smooth(pts,n){
+ return pts.map((p,i)=>{if(i===0||i===pts.length-1)return p;let x=0,y=0,c=0;for(let j=Math.max(0,i-n);j<=Math.min(pts.length-1,i+n);j++){x+=pts[j].x;y+=pts[j].y;c++}return{x:x/c,y:y/c}});
+}
+function extendEnds(pts,dist){
+ const a=pts[0],b=pts[Math.min(5,pts.length-1)],y=pts[pts.length-1],z=pts[Math.max(0,pts.length-6)];
+ const u0=sub(a,b),u1=sub(y,z),l0=len(u0)||1,l1=len(u1)||1,head=[],tail=[];
+ for(let d=dist;d>0;d-=10)head.push(add(a,u0,d/l0));
+ for(let d=10;d<=dist;d+=10)tail.push(add(y,u1,d/l1));
+ return head.concat(pts,tail);
+}
+// nearest point on polyline; d>0 means p is right of the polyline direction
+function nearest(pts,p,hRef,i0=0,i1=pts.length-1){
+ let best=null;
+ for(let i=Math.max(0,i0);i<Math.min(i1,pts.length-1);i++){
+  const a=pts[i],b=pts[i+1],ab=sub(b,a),L=len(ab);if(L<1e-6)continue;
+  const u={x:ab.x/L,y:ab.y/L},h=hdgOf(u);
+  if(hRef!=null&&Math.abs(Math.cos(h-hRef))<0.7)continue;
+  const ap=sub(p,a),t=Math.max(0,Math.min(L,dot(ap,u))),q=add(a,u,t),dist=len(sub(p,q));
+  if(!best||dist<best.dist){const side=dot(ap,{x:u.y,y:-u.x});best={dist,d:side>=0?dist:-dist,hb:h,i}}
+ }
+ return best;
+}
+function offsetPoly(pts,off,i0=0,i1=pts.length-1){
+ const out=[];
+ for(let i=Math.max(0,i0);i<=Math.min(i1,pts.length-1);i++){
+  const a=pts[Math.max(0,i-1)],b=pts[Math.min(pts.length-1,i+1)],h=hdgOf(sub(b,a));
+  out.push(add(pts[i],rightOf(h),off));
+ }
+ return out;
+}
+function fitCircle(pts){
+ // Kasa least squares
+ let mx=0,my=0;pts.forEach(p=>{mx+=p.x;my+=p.y});mx/=pts.length;my/=pts.length;
+ let suu=0,svv=0,suv=0,suuu=0,svvv=0,suvv=0,svuu=0;
+ for(const p of pts){const u=p.x-mx,v=p.y-my;suu+=u*u;svv+=v*v;suv+=u*v;suuu+=u*u*u;svvv+=v*v*v;suvv+=u*v*v;svuu+=v*u*u}
+ const det=suu*svv-suv*suv;if(Math.abs(det)<1e-9)return null;
+ const b1=(suuu+suvv)/2,b2=(svvv+svuu)/2,uc=(b1*svv-b2*suv)/det,vc=(b2*suu-b1*suv)/det;
+ return{c:{x:uc+mx,y:vc+my},r:Math.sqrt(uc*uc+vc*vc+(suu+svv)/pts.length)};
+}
+function inPoly(poly,p){let ins=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a.y>p.y)!==(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x)ins=!ins}return ins}
 
 // ---------- settings ----------
 let profiles=store.get('profiles',[
  {id:'p1',name:'Sprayer 35 ft',w:35,ov:0,back:8,lat:0},
  {id:'p2',name:'Planter 30 ft',w:30,ov:0,back:12,lat:0},
  {id:'p3',name:'Mower 15 ft',w:15,ov:6,back:6,lat:0}]);
-let opt=Object.assign({prof:'p1',led:2,nudge:2,noise:0.5,north:false,zoom:4},store.get('opt',{}));
+let opt=Object.assign({prof:'p1',led:2,nudge:2,noise:0.5,north:false,zoom:4,mode:'ab'},store.get('opt',{}));
+if(!MODES[opt.mode])opt.mode='ab';
 const prof=()=>profiles.find(p=>p.id===opt.prof)||profiles[0];
 const spacing=()=>Math.max(0.3,(prof().w*12-prof().ov)*IN);
 const saveSettings=()=>{store.set('profiles',profiles);store.set('opt',opt)};
 
 // ---------- job state ----------
-let job=store.get('job',null)||{origin:null,ab:null,nudge:0,strokes:[]};
-let cells=new Map(),covered=0,overlap=0,seq=0,ovCells=[];
+function blankJob(){return{origin:null,lines:{},nudge:{ab:0,curve:0,circle:0,last:0},strokes:[],boundary:null}}
+let job=store.get('job',null)||blankJob();
+if(job.ab){job.lines=job.lines||{};job.lines.ab=Object.assign({type:'ab'},job.ab);delete job.ab}
+job.lines=job.lines||{};
+if(typeof job.nudge!=='object')job.nudge={ab:job.nudge||0,curve:0,circle:0,last:0};
+let cells=new Map(),covered=0,overlap=0,seq=0;
 const CS=0.5;
 let covPath=new Path2D(),ovPath=new Path2D();
-let stroke=null,lastEdge=null;
+let stroke=null,lastEdge=null,centers=[];
+const line=()=>job.lines[opt.mode]||null;
 
 function toLocal(lat,lon){
- if(!job.origin){job.origin={lat,lon};}
+ if(!job.origin)job.origin={lat,lon};
  const o=job.origin;
  return {x:(lon-o.lon)*Math.PI/180*R*Math.cos(o.lat*Math.PI/180),y:(lat-o.lat)*Math.PI/180*R};
 }
@@ -204,77 +280,112 @@ function addQuad(l0,r0,l1,r1){
  covPath.moveTo(l0.x,l0.y);covPath.lineTo(r0.x,r0.y);covPath.lineTo(r1.x,r1.y);covPath.lineTo(l1.x,l1.y);covPath.closePath();
  rasterQuad([l0,r0,r1,l1]);
 }
+const mid=e=>({x:(e[0]+e[2])/2,y:(e[1]+e[3])/2});
 function rebuild(){
- cells=new Map();covered=0;overlap=0;seq=0;covPath=new Path2D();ovPath=new Path2D();
- for(const s of job.strokes)for(let i=1;i<s.length;i++){const a=s[i-1],b=s[i];addQuad({x:a[0],y:a[1]},{x:a[2],y:a[3]},{x:b[0],y:b[1]},{x:b[2],y:b[3]})}
+ cells=new Map();covered=0;overlap=0;seq=0;covPath=new Path2D();ovPath=new Path2D();centers=[];
+ for(const s of job.strokes){centers.push(s.map(mid));for(let i=1;i<s.length;i++){const a=s[i-1],b=s[i];addQuad({x:a[0],y:a[1]},{x:a[2],y:a[3]},{x:b[0],y:b[1]},{x:b[2],y:b[3]})}}
 }
 rebuild();
-let saveT=0;const saveJob=(now)=>{if(now&&Date.now()-saveT<4000)return;saveT=Date.now();store.set('job',job)};
+let saveT=0;const saveJob=(throttle)=>{if(throttle&&Date.now()-saveT<4000)return;saveT=Date.now();store.set('job',job)};
 
 // ---------- vehicle state ----------
-const V={pos:null,h:0,hValid:false,spd:0,acc:null,t:0,last:null,anchor:null};
-let paint=false,guide=null,prevPass=null,pendingA=null;
+const V={pos:null,h:0,hValid:false,spd:0,acc:null,t:0,anchor:null};
+let paint=false,guide=null,prevPass=null,rec=null;
 
 function onFix(f){
  const p=toLocal(f.lat,f.lon);
  const now=f.t||Date.now();
  if(f.speed!=null&&f.speed>=0)V.spd=f.speed;
- else if(V.pos&&V.t){const dt=(now-V.t)/1000;if(dt>0)V.spd=V.spd*.6+Math.hypot(p.x-V.pos.x,p.y-V.pos.y)/dt*.4}
+ else if(V.pos&&V.t){const dt=(now-V.t)/1000;if(dt>0)V.spd=V.spd*.6+len(sub(p,V.pos))/dt*.4}
  if(f.heading!=null&&!isNaN(f.heading)&&V.spd>0.7){V.h=f.heading*Math.PI/180;V.hValid=true;V.anchor=p}
- else if(V.anchor){const d=sub(p,V.anchor);if(Math.hypot(d.x,d.y)>2){V.h=wrap2pi(Math.atan2(d.x,d.y));V.hValid=true;V.anchor=p}}
+ else if(V.anchor){const d=sub(p,V.anchor);if(len(d)>2){V.h=hdgOf(d);V.hValid=true;V.anchor=p}}
  else V.anchor=p;
  V.pos=p;V.acc=f.acc;V.t=now;
  update();
 }
-function toolCenter(){
- const P=prof(),f=unit(V.h),r=rightOf(V.h);
- return add(add(V.pos,f,-P.back*FT),r,P.lat*FT);
+function toolCenter(pos=V.pos,h=V.h){
+ const P=prof();
+ return add(add(pos,unit(h),-P.back*FT),rightOf(h),P.lat*FT);
 }
+function newStroke(first){stroke=first?[first]:[];job.strokes.push(stroke);centers.push(stroke.map(mid))}
 function update(){
  if(!V.pos)return;
  const P=prof(),c=toolCenter(),r=rightOf(V.h),half=P.w*FT/2;
  const L=add(c,r,-half),Rr=add(c,r,half);
  if(paint&&V.hValid&&V.spd>0.3){
-  if(!stroke){stroke=[];job.strokes.push(stroke);lastEdge=null}
-  if(!lastEdge||Math.hypot(c.x-lastEdge.c.x,c.y-lastEdge.c.y)>0.8){
+  if(!stroke){newStroke();lastEdge=null}
+  if(!lastEdge||len(sub(c,lastEdge.c))>0.8){
    if(lastEdge)addQuad(lastEdge.L,lastEdge.R,L,Rr);
-   stroke.push([+L.x.toFixed(2),+L.y.toFixed(2),+Rr.x.toFixed(2),+Rr.y.toFixed(2)]);
+   const e=[+L.x.toFixed(2),+L.y.toFixed(2),+Rr.x.toFixed(2),+Rr.y.toFixed(2)];
+   stroke.push(e);centers[centers.length-1].push(mid(e));
    lastEdge={c,L,R:Rr};saveJob(true);
+   // a headland U-turn ends the pass so Last pass can follow it
+   const cs=centers[centers.length-1];
+   if(cs.length>40){
+    const hNow=hdgOf(sub(cs[cs.length-1],cs[cs.length-4])),hBack=hdgOf(sub(cs[cs.length-24],cs[cs.length-27]));
+    if(Math.abs(wrapPi(hNow-hBack))>2.6)newStroke(e);
+   }
   }
  }else{stroke=null;lastEdge=null}
- guide=job.ab?computeGuide(c):null;
+ if(rec&&rec.pts.length&&len(sub(c,rec.pts[rec.pts.length-1]))>1)rec.pts.push(c);
+ guide=computeGuide(c);
  renderBar();renderStats();
 }
+
+// line frame: signed distance d (right of the line direction) and line heading hb at the nearest point
+function frame(ln,p){
+ if(ln.type==='ab')return{d:dot(sub(p,ln.a),rightOf(ln.h)),hb:ln.h};
+ if(ln.type==='curve'){const n=nearest(ln.pts,p);return n&&{d:n.d,hb:n.hb}}
+ if(ln.type==='circle'){const v=sub(p,ln.c),dist=len(v)||1e-6,n={x:v.x/dist,y:v.y/dist};return{d:ln.r-dist,hb:hdgOf({x:n.y,y:-n.x})}}
+}
 function computeGuide(c){
- const ab=job.ab,w=spacing(),rr=rightOf(ab.h),A=ab.a;
- const d=dot(sub(c,A),rr),raw=(d-job.nudge)/w;
+ const w=spacing(),nud=job.nudge[opt.mode]||0;
+ if(opt.mode==='last'){
+  const skip=stroke?centers.length-1:-1;let best=null;
+  centers.forEach((pts,si)=>{if(si===skip||pts.length<3)return;const n=nearest(pts,c,V.h);if(n&&(!best||n.dist<best.dist))best=Object.assign(n,{si})});
+  if(!best||best.dist>2.5*w)return{none:true};
+  const P=centers[best.si];best.hb=hdgOf(sub(P[Math.min(P.length-1,best.i+5)],P[Math.max(0,best.i-4)]));
+  const rev=Math.cos(V.h-best.hb)<0,s=best.d>=0?1:-1,off=s*w+(rev?-nud:nud);
+  const x=best.d-off,xte=rev?-x:x,th=wrap2pi(rev?best.hb+Math.PI:best.hb);
+  const passLeft=(best.d>0)!==rev;
+  return{last:true,x,xte,rev,th,si:best.si,i:best.i,off,passLeft};
+ }
+ const ln=line();if(!ln)return null;
+ const f=frame(ln,c);if(!f)return null;
+ const raw=(f.d-nud)/w;
  let k=Math.round(raw);
  if(prevPass!=null&&Math.abs(raw-prevPass)<0.6)k=prevPass;
  prevPass=k;
- const rev=Math.cos(V.h-ab.h)<0,th=wrap2pi(rev?ab.h+Math.PI:ab.h);
- const x=d-job.nudge-k*w,xte=rev?-x:x;
- const lp=add(c,rr,-x),La=Math.max(3,V.spd*2),look=add(lp,unit(th),La);
- const v=sub(look,c),lat=dot(v,rightOf(V.h)),curv=2*lat/Math.max(dot(v,v),.01);
- return{k,xte,rev,th,x,curv,herr:wrapPi(V.h-th)};
+ const rev=Math.cos(V.h-f.hb)<0,th=wrap2pi(rev?f.hb+Math.PI:f.hb);
+ const x=f.d-nud-k*w,xte=rev?-x:x;
+ return{k,xte,rev,th,x};
 }
 
 // ---------- lightbar ----------
 const N=12,leds=[];
 for(let i=0;i<N*2+1;i++){const e=document.createElement('i');if(i===N)e.className='c';$('leds').appendChild(e);leds.push(e)}
+function status(t){$('xte').innerHTML='--';$('pass').textContent=t}
 function renderBar(){
  const g=guide;
  leds.forEach((e,i)=>{e.className=i===N?'c':''});
  $('aL').className='arrow';$('aR').className='arrow';
- if(!g||!V.hValid){$('xte').innerHTML=g?'--':'--';$('pass').textContent=job.ab?'Waiting for heading':(pendingA?'Drive, then Set B':'Set an AB line');return}
+ const M=MODES[opt.mode].name;
+ if(rec)return status(M+' · recording '+Math.round(rec.pts.length*1/FT)+' ft');
+ if(!V.hValid&&V.pos)return status(M+' · waiting for heading');
+ if(!g)return status(M+' · '+(opt.mode==='ab'?'Set A to start':'tap '+MODES[opt.mode].a));
+ if(g.none)return status('Last pass · '+(paint?'drive your first pass':'turn on Paint to record passes'));
  const inch=g.xte/IN,a=Math.abs(inch);
  const n=Math.min(N,Math.round(a/opt.led));
- // lights show on the side to steer toward
  const steerLeft=inch>0;
  if(n===0)leds[N].className='on g';
  for(let i=1;i<=n;i++){const idx=steerLeft?N-i:N+i;leds[idx].className='on '+(i<=3?'g':i<=8?'a':'r')}
  if(a>=0.5*opt.led){(steerLeft?$('aL'):$('aR')).className='arrow on'}
  $('xte').innerHTML=a>=120?(a/12).toFixed(1)+'<small>ft</small>':Math.round(a)+'<small>in</small>';
- const k=g.k;$('pass').textContent=(k===0?'Pass 0 (AB)':'Pass '+Math.abs(k)+(k>0?' right':' left'))+(g.rev?' · B→A':' · A→B');
+ let t;
+ if(g.last)t='Last pass · following pass on '+(g.passLeft?'left':'right');
+ else if(opt.mode==='circle')t='Pivot · '+(g.k===0?'first ring':'ring '+Math.abs(g.k)+(g.k>0?' in':' out'));
+ else t=M+' · '+(g.k===0?'pass 0':'pass '+Math.abs(g.k)+(g.k>0?' right':' left'))+(g.rev?' · B→A':' · A→B');
+ $('pass').textContent=t;
 }
 function renderStats(){
  $('stSpd').textContent=(V.spd/MPH).toFixed(1);
@@ -282,8 +393,10 @@ function renderStats(){
  $('stOv').textContent=(overlap*CS*CS/AC).toFixed(2);
  $('stAcc').textContent=V.acc==null?'--':(V.acc/FT).toFixed(V.acc<1?1:0);
  $('stImp').textContent=prof().w;
- $('bA').textContent=job.ab?'New A':'Set A';
- $('bB').disabled=!pendingA;
+ const M=MODES[opt.mode];
+ $('bA').textContent=opt.mode==='last'?M.a:(line()&&!rec?'New '+(opt.mode==='ab'?'A':'line'):M.a);
+ $('bB').textContent=M.b||'—';
+ $('bB').disabled=!rec;
  $('bPaint').textContent=paint?'Paint on':'Paint off';$('bPaint').className=paint?'hot':'';
 }
 
@@ -292,7 +405,8 @@ const cv=$('map'),ctx=cv.getContext('2d');
 let W=0,H=0,DPR=1;
 function resize(){DPR=Math.min(2,window.devicePixelRatio||1);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*DPR;cv.height=H*DPR}
 const ro=new ResizeObserver(resize);ro.observe(cv);
-let view={cx:0,cy:0};
+let offCache={key:'',polys:[]};
+function polyPath(pts){ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y))}
 function draw(){
  requestAnimationFrame(draw);
  if(!W)return;
@@ -302,55 +416,63 @@ function draw(){
  const s=opt.zoom,h=opt.north?0:V.h,t=V.pos;
  const cx=W/2,cy=opt.north?H/2:H*0.68;
  const co=Math.cos(h),si=Math.sin(h);
- const T=[s*co,-s*si,-s*si,-s*co,cx-s*(t.x*co-t.y*si),cy+s*(t.x*si+t.y*co)];
- ctx.setTransform(DPR*T[0],DPR*T[1],DPR*T[2],DPR*T[3],DPR*T[4],DPR*T[5]);
- // grid every 10 m
+ ctx.setTransform(DPR*s*co,-DPR*s*si,-DPR*s*si,-DPR*s*co,DPR*(cx-s*(t.x*co-t.y*si)),DPR*(cy+s*(t.x*si+t.y*co)));
  const reach=Math.hypot(W,H)/s;
  ctx.lineWidth=1/s;ctx.strokeStyle='rgba(255,255,255,.05)';ctx.beginPath();
  const gx0=Math.floor((t.x-reach)/10)*10,gy0=Math.floor((t.y-reach)/10)*10;
  for(let x=gx0;x<t.x+reach;x+=10){ctx.moveTo(x,t.y-reach);ctx.lineTo(x,t.y+reach)}
  for(let y=gy0;y<t.y+reach;y+=10){ctx.moveTo(t.x-reach,y);ctx.lineTo(t.x+reach,y)}
  ctx.stroke();
+ if(job.boundary){ctx.fillStyle='rgba(120,90,50,.35)';polyPath(job.boundary);ctx.closePath();ctx.fill();ctx.strokeStyle='rgba(255,255,255,.7)';ctx.lineWidth=2/s;ctx.setLineDash([8/s,6/s]);ctx.stroke();ctx.setLineDash([])}
  ctx.fillStyle='rgba(61,220,104,.55)';ctx.fill(covPath);
  ctx.fillStyle='rgba(255,59,48,.7)';ctx.fill(ovPath);
- // AB lines
- if(job.ab){
-  const ab=job.ab,w=spacing(),u=unit(ab.h),rr=rightOf(ab.h);
-  const k0=guide?guide.k:0;
+ const w=spacing(),nud=job.nudge[opt.mode]||0,ln=line(),k0=guide&&guide.k!=null?guide.k:0;
+ const lineStyle=k=>{if(k===k0){ctx.strokeStyle='#ffb000';ctx.lineWidth=3/s}else{ctx.strokeStyle=k===0?'rgba(58,160,255,.8)':'rgba(255,255,255,.35)';ctx.lineWidth=1.5/s}};
+ if(opt.mode==='ab'&&ln){
+  const u=unit(ln.h),rr=rightOf(ln.h);
   for(let k=k0-4;k<=k0+4;k++){
-   const base=add(ab.a,rr,job.nudge+k*w),al=dot(sub(t,base),u);
-   const c=add(base,u,al),p1=add(c,u,-reach),p2=add(c,u,reach);
-   ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
-   if(k===k0){ctx.strokeStyle='#ffb000';ctx.lineWidth=3/s}else{ctx.strokeStyle=k===0?'rgba(58,160,255,.8)':'rgba(255,255,255,.35)';ctx.lineWidth=1.5/s}
-   ctx.stroke();
+   const base=add(ln.a,rr,nud+k*w),c=add(base,u,dot(sub(t,base),u)),p1=add(c,u,-reach),p2=add(c,u,reach);
+   ctx.beginPath();ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);lineStyle(k);ctx.stroke();
   }
-  ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(ab.a.x,ab.a.y,6/s,0,7);ctx.fill();
-  if(ab.b){ctx.beginPath();ctx.arc(ab.b.x,ab.b.y,6/s,0,7);ctx.fill()}
+  ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(ln.a.x,ln.a.y,6/s,0,7);ctx.fill();
+  if(ln.b){ctx.beginPath();ctx.arc(ln.b.x,ln.b.y,6/s,0,7);ctx.fill()}
  }
- if(pendingA){ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(pendingA.x,pendingA.y,7/s,0,7);ctx.fill();
-  if(V.pos){ctx.setLineDash([6/s,6/s]);ctx.strokeStyle='#3aa0ff';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(pendingA.x,pendingA.y);ctx.lineTo(V.pos.x,V.pos.y);ctx.stroke();ctx.setLineDash([])}}
- // implement
+ if(opt.mode==='curve'&&ln){
+  const key=[k0,nud,w,ln.pts.length].join();
+  if(offCache.key!==key){offCache={key,polys:[]};for(let k=k0-3;k<=k0+3;k++)offCache.polys.push([k,offsetPoly(ln.pts,nud+k*w)])}
+  for(const [k,pts] of offCache.polys){polyPath(pts);lineStyle(k);ctx.stroke()}
+ }
+ if(opt.mode==='circle'&&ln){
+  for(let k=k0-4;k<=k0+4;k++){const r=ln.r-nud-k*w;if(r<=0)continue;ctx.beginPath();ctx.arc(ln.c.x,ln.c.y,r,0,7);lineStyle(k);ctx.stroke()}
+  ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(ln.c.x,ln.c.y,6/s,0,7);ctx.fill();
+ }
+ if(opt.mode==='last'&&guide&&guide.last){
+  const pts=centers[guide.si];
+  ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=1.5/s;polyPath(pts.slice(Math.max(0,guide.i-250),guide.i+250));ctx.stroke();
+  polyPath(offsetPoly(pts,guide.off,guide.i-250,guide.i+250));ctx.strokeStyle='#ffb000';ctx.lineWidth=3/s;ctx.stroke();
+ }
+ if(rec&&rec.pts.length){
+  ctx.strokeStyle='#3aa0ff';ctx.lineWidth=2.5/s;ctx.setLineDash([6/s,6/s]);
+  if(opt.mode==='ab')polyPath([rec.pts[0],toolCenter()]);else polyPath(rec.pts);
+  ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='#3aa0ff';ctx.beginPath();ctx.arc(rec.pts[0].x,rec.pts[0].y,7/s,0,7);ctx.fill();
+ }
  const P=prof(),c=toolCenter(),r=rightOf(V.h),f=unit(V.h),half=P.w*FT/2;
  const L=add(c,r,-half),Rr=add(c,r,half);
  ctx.strokeStyle=paint?'#3ddc68':'#e8e8e8';ctx.lineWidth=5/s;ctx.lineCap='round';
  ctx.beginPath();ctx.moveTo(L.x,L.y);ctx.lineTo(Rr.x,Rr.y);ctx.stroke();
  ctx.strokeStyle='#888';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(V.pos.x,V.pos.y);ctx.stroke();
- // accuracy circle
  if(V.acc){ctx.strokeStyle='rgba(58,160,255,.5)';ctx.lineWidth=1.5/s;ctx.beginPath();ctx.arc(t.x,t.y,V.acc,0,7);ctx.stroke()}
- // tractor
  const tw=2.4,tl=4.2,bk=add(t,f,-tl*0.35),fr=add(t,f,tl*0.65);
- const q=[add(bk,r,-tw/2),add(bk,r,tw/2),add(add(fr,r,tw*0.3),f,0),add(fr,r,-tw*0.3)];
- ctx.fillStyle='#ffb000';ctx.strokeStyle='#000';ctx.lineWidth=1/s;ctx.beginPath();q.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.fill();ctx.stroke();
- // heading tick
+ const q=[add(bk,r,-tw/2),add(bk,r,tw/2),add(fr,r,tw*0.3),add(fr,r,-tw*0.3)];
+ ctx.fillStyle='#ffb000';ctx.strokeStyle='#000';ctx.lineWidth=1/s;polyPath(q);ctx.closePath();ctx.fill();ctx.stroke();
  ctx.setTransform(DPR,0,0,DPR,0,0);
  ctx.fillStyle='rgba(0,0,0,.6)';ctx.fillRect(8,8,74,28);ctx.fillStyle='#fff';ctx.font='600 15px Barlow';ctx.textAlign='left';
  ctx.fillText((opt.north?'N↑ ':'')+Math.round(V.h*180/Math.PI)%360+'°',16,27);
- // scale bar 10 m / ft
  const bar=Math.max(10,Math.min(200,Math.round(80/s/FT/10)*10));ctx.fillRect(10,H-14,bar*FT*s,3);ctx.fillText(bar+' ft',12,H-20);
 }
 requestAnimationFrame(draw);
 
-// pinch + buttons zoom
 const setZoom=z=>{opt.zoom=Math.max(0.3,Math.min(40,z));saveSettings()};
 $('zin').onclick=()=>setZoom(opt.zoom*1.4);
 $('zout').onclick=()=>setZoom(opt.zoom/1.4);
@@ -366,80 +488,127 @@ cv.addEventListener('wheel',e=>{e.preventDefault();setZoom(opt.zoom*(e.deltaY<0?
 // ---------- sources ----------
 let src='gps',watchId=null,simT=null;
 const msg=t=>{$('msg').textContent=t||'';$('msg').className=t?'show':''};
+let msgT=0;const flash=t=>{msg(t);clearTimeout(msgT);msgT=setTimeout(()=>msg(''),5000)};
 function startGPS(){
  stopSim();src='gps';$('bSrc').textContent='GPS';$('bSrc').className='';$('simpad').className='';
  if(!('geolocation' in navigator)){msg('This browser has no location. Use the simulator.');return}
  msg('Waiting for GPS… allow location when asked.');
- watchId=navigator.geolocation.watchPosition(p=>{msg('');const c=p.coords;onFix({lat:c.latitude,lon:c.longitude,acc:c.accuracy,speed:c.speed,heading:c.heading,t:p.timestamp})},
+ watchId=navigator.geolocation.watchPosition(p=>{if($('msg').textContent.startsWith('Waiting'))msg('');const c=p.coords;onFix({lat:c.latitude,lon:c.longitude,acc:c.accuracy,speed:c.speed,heading:c.heading,t:p.timestamp})},
   e=>{msg(e.code===1?'Location is blocked here. Open this page directly in Safari and allow location, or tap GPS to switch to the simulator.':'GPS error: '+e.message)},
   {enableHighAccuracy:true,maximumAge:0,timeout:20000});
 }
 function stopGPS(){if(watchId!=null)navigator.geolocation.clearWatch(watchId);watchId=null}
-const S={x:0,y:0,h:0,steer:0,auto:false,dir:1,target:0,len:250};
+const DEMO_ORIGIN={lat:44.9429,lon:-123.0351};
+const S={x:0,y:0,h:0,steer:0,auto:false,demo:null,dist:0,turning:0,turned:0,wasIn:false,since:0,workDir:{x:1,y:0},stopAt:1e9};
 function gauss(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)}
+function setAuto(on){S.auto=on;$('sAuto').className=on?'hot':'';if(!on){S.turning=0;if(S.demo){S.demo=null;paint=false;renderStats()}}}
 function startSim(){
  stopGPS();src='sim';$('bSrc').textContent='Sim';$('bSrc').className='blue';$('simpad').className='show';msg('');
- if(!job.origin)job.origin={lat:44.9429,lon:-123.0351};
+ if(!job.origin)job.origin=DEMO_ORIGIN;
  if(V.pos){S.x=V.pos.x;S.y=V.pos.y;S.h=V.h}
  clearInterval(simT);let last=performance.now();
  simT=setInterval(()=>{
   const now=performance.now(),dt=Math.min(.5,(now-last)/1000);last=now;
   const v=+$('sSpd').value*MPH;
   let curv=S.steer;
-  if(S.auto&&job.ab&&V.pos){curv=autoCurv()}
+  if(S.auto)curv=autoCurv(v,dt);
   curv=Math.max(-0.2,Math.min(0.2,curv));
-  S.h=wrap2pi(S.h+v*curv*dt);S.x+=Math.sin(S.h)*v*dt;S.y+=Math.cos(S.h)*v*dt;
+  const dh=v*curv*dt;S.h=wrap2pi(S.h+dh);if(S.turning)S.turned+=Math.abs(dh);
+  S.x+=Math.sin(S.h)*v*dt;S.y+=Math.cos(S.h)*v*dt;S.dist+=v*dt;S.since+=v*dt;
+  if(S.demo&&job.boundary){paint=!S.turning&&inPoly(job.boundary,toolCenter({x:S.x,y:S.y},S.h))}
   const n=+opt.noise,ll=fromLocal({x:S.x+gauss()*n*0.15,y:S.y+gauss()*n*0.15});
   onFix({lat:ll.lat,lon:ll.lon,acc:n?n*1.5:0.03,speed:v,heading:v>0.2?S.h*180/Math.PI:null,t:Date.now()});
  },100);
 }
-function stopSim(){clearInterval(simT);simT=null;S.auto=false;$('sAuto').className=''}
-function autoCurv(){
- // serpentine: follow pass S.target in direction S.dir, turn at field ends
- const ab=job.ab,w=spacing(),u=unit(ab.h),rr=rightOf(ab.h),p={x:S.x,y:S.y};
- const P=prof(),tc=add(add(p,unit(S.h),-P.back*FT),rightOf(S.h),P.lat*FT);
- const along=dot(sub(tc,ab.a),u);
- if(S.dir>0&&along>S.len||S.dir<0&&along<0){S.dir=-S.dir;S.target+=1}
- const th=S.dir>0?ab.h:ab.h+Math.PI;
- const base=add(ab.a,rr,job.nudge+S.target*w),lp=add(base,u,dot(sub(tc,base),u));
- const La=Math.max(4,+$('sSpd').value*MPH*2),look=add(lp,unit(th),La);
- const v=sub(look,tc),lat=dot(v,rightOf(S.h));
- const ahead=dot(v,unit(S.h));
- if(ahead<0)return lat>=0?0.2:-0.2;
- return 2*lat/Math.max(dot(v,v),.01);
+function stopSim(){clearInterval(simT);simT=null;setAuto(false)}
+function autoCurv(v){
+ const here={x:S.x,y:S.y};
+ // headland turns: at the field edge, or every 250 m without a boundary
+ if(!S.turning){
+  let end=false;
+  if(job.boundary){const ins=inPoly(job.boundary,here);if(ins)S.wasIn=true;else if(S.wasIn){end=true;S.wasIn=false}}
+  else if(S.since>250)end=true;
+  if(end){
+   if(dot(here,S.workDir)>S.stopAt){$('sSpd').value=0;$('sSpdV').textContent='0';setAuto(false);flash('Demo done. Field finished.');return 0}
+   S.turning=dot(rightOf(S.h),S.workDir)>=0?1:-1;S.turned=0;
+   if(S.demo==='curve'&&rec)finishRec();
+  }
+ }
+ if(S.turning){if(S.turned>=Math.PI*0.95){S.turning=0;S.since=0;prevPass=null}else return S.turning*0.2}
+ const g=guide;
+ if(g&&!g.none&&V.hValid){
+  const La=Math.max(5,v*2.2),alpha=wrapPi(g.th-Math.atan2(g.xte,La)-S.h);
+  return 2*Math.sin(alpha)/La;
+ }
+ return S.demo&&S.demo!=='ab'?0.003*Math.cos(S.dist/40):0;
 }
 $('bSrc').onclick=()=>src==='gps'?startSim():startGPS();
-const hold=(el,val)=>{const on=e=>{e.preventDefault();S.steer=val;S.auto=false;$('sAuto').className=''},off=()=>{S.steer=0};
+const hold=(el,val)=>{const on=e=>{e.preventDefault();S.steer=val;setAuto(false)},off=()=>{S.steer=0};
  el.addEventListener('pointerdown',on);el.addEventListener('pointerup',off);el.addEventListener('pointerleave',off);el.addEventListener('pointercancel',off)};
 hold($('sL'),-0.08);hold($('sR'),0.08);
 $('sSpd').oninput=()=>$('sSpdV').textContent=$('sSpd').value;
-$('sAuto').onclick=()=>{if(!job.ab){msg('Set an AB line first, or run the demo from Setup.');return}
- S.auto=!S.auto;$('sAuto').className=S.auto?'hot':'';
- if(S.auto){const w=spacing(),d=dot(sub(toolCenter(),job.ab.a),rightOf(job.ab.h));S.target=Math.round((d-job.nudge)/w);S.dir=Math.cos(V.h-job.ab.h)<0?-1:1}};
+$('sAuto').onclick=()=>{
+ if(!guide&&opt.mode!=='last'){flash('Set a guidance line first, or run a demo from Setup.');return}
+ const on=!S.auto;setAuto(on);
+ if(on){S.workDir=rightOf(S.h);S.since=0;S.stopAt=1e9;S.wasIn=false}
+};
 
-// ---------- AB controls ----------
-$('bA').onclick=()=>{
+// ---------- line controls ----------
+function startRec(){
  if(!V.pos){msg('No position yet.');return}
- const go=()=>{pendingA=toolCenter();job.ab=null;prevPass=null;job.nudge=0;update();msg('A set. Drive along the line and tap Set B, or use Nudge → A + heading.');setTimeout(()=>msg(''),5000)};
- job.ab?confirmBox('Start a new AB line?','The current line will be replaced. Coverage is kept.',go):go();
+ rec={pts:[toolCenter()]};prevPass=null;job.nudge[opt.mode]=0;update();
+ flash(opt.mode==='ab'?'A set. Drive along the line and tap Set B, or open Lines for A + heading.':'Recording. Drive the '+(opt.mode==='curve'?'curve':'arc')+', then tap '+MODES[opt.mode].b+'.');
+}
+function finishRec(){
+ if(!rec)return;
+ const c=toolCenter(),p=rec.pts;
+ if(opt.mode==='ab'){
+  const d=sub(c,p[0]);if(len(d)<10){flash('Drive at least 33 ft from A before setting B.');return}
+  job.lines.ab={type:'ab',a:p[0],b:c,h:hdgOf(d)};
+ }else{
+  let total=0;for(let i=1;i<p.length;i++)total+=len(sub(p[i],p[i-1]));
+  if(total<30){flash('Drive at least 100 ft before ending.');return}
+  if(opt.mode==='curve'){
+   job.lines.curve={type:'curve',pts:extendEnds(smooth(resample(p,2),3),400).map(q=>({x:+q.x.toFixed(2),y:+q.y.toFixed(2)}))};
+  }else{
+   const f=fitCircle(p);if(!f||f.r<15||f.r>3000){flash('That arc did not fit a circle. Drive a longer, steadier arc.');return}
+   job.lines.circle={type:'circle',c:f.c,r:f.r};flash('Circle radius '+Math.round(f.r/FT)+' ft.');
+  }
+ }
+ rec=null;prevPass=null;offCache.key='';saveJob();update();
+}
+$('bA').onclick=()=>{
+ if(opt.mode==='last'){stroke=null;lastEdge=null;flash('New pass started.');return}
+ line()&&!rec?confirmBox('Start a new '+MODES[opt.mode].name+' line?','The current line will be replaced. Coverage is kept.',()=>{delete job.lines[opt.mode];startRec()}):startRec();
 };
-$('bB').onclick=()=>{
- if(!pendingA||!V.pos)return;
- const b=toolCenter(),d=sub(b,pendingA);
- if(Math.hypot(d.x,d.y)<10){msg('Drive at least 33 ft from A before setting B.');return}
- job.ab={a:pendingA,b,h:wrap2pi(Math.atan2(d.x,d.y))};pendingA=null;job.nudge=0;prevPass=null;msg('');saveJob();update();
-};
+$('bB').onclick=finishRec;
 function abHeading(deg){
- const a=pendingA||(V.pos?toolCenter():null);if(!a){msg('No position yet.');return}
- job.ab={a,h:wrap2pi(deg*Math.PI/180)};pendingA=null;job.nudge=0;prevPass=null;saveJob();update();close();
+ const a=rec&&opt.mode==='ab'?rec.pts[0]:(V.pos?toolCenter():null);if(!a){msg('No position yet.');return}
+ opt.mode='ab';saveSettings();
+ job.lines.ab={type:'ab',a,h:wrap2pi(deg*Math.PI/180)};rec=null;job.nudge.ab=0;prevPass=null;saveJob();update();close();
 }
 $('nHead').onclick=()=>abHeading(V.h*180/Math.PI);
 $('nHdgSet').onclick=()=>abHeading(+$('nHdg').value||0);
-const nudge=dir=>{if(!job.ab)return;const step=opt.nudge*IN*dir,rev=Math.cos(V.h-job.ab.h)<0;job.nudge+=rev?-step:step;saveJob();update()};
+const nudge=dir=>{
+ const step=opt.nudge*IN*dir;
+ if(opt.mode==='last'){job.nudge.last+=step}
+ else{if(!guide||guide.none)return;job.nudge[opt.mode]+=guide.rev?-step:step}
+ offCache.key='';saveJob();update();
+};
 $('nL').onclick=()=>nudge(-1);$('nR').onclick=()=>nudge(1);
-$('nSnap').onclick=()=>{if(guide){job.nudge+=guide.x;saveJob();update()}};
-$('nClearAB').onclick=()=>{job.ab=null;pendingA=null;saveJob();update();close()};
-$('bPaint').onclick=()=>{paint=!paint;update();renderStats()};
+$('nSnap').onclick=()=>{if(!guide||guide.none)return;
+ if(guide.last)job.nudge.last+=guide.xte;else job.nudge[opt.mode]+=guide.x;
+ offCache.key='';saveJob();update()};
+$('nClearAB').onclick=()=>{delete job.lines[opt.mode];job.nudge[opt.mode]=0;rec=null;saveJob();update();close()};
+$('bPaint').onclick=()=>{paint=!paint;if(S.demo)S.demo=null;update();renderStats()};
+function setMode(m){opt.mode=m;rec=null;prevPass=null;offCache.key='';saveSettings();renderModes();update();renderStats();renderBar()}
+function renderModes(){
+ $('modes').innerHTML=Object.keys(MODES).map(k=>'<button data-m="'+k+'"'+(k===opt.mode?' class="on"':'')+'>'+MODES[k].name+'</button>').join('');
+ $('modeHelp').textContent=MODES[opt.mode].help;
+ $('abExtra').style.display=opt.mode==='ab'?'':'none';
+ $('nClearAB').style.display=opt.mode==='last'?'none':'';
+}
+$('modes').onclick=e=>{const b=e.target.closest('button');if(b)setMode(b.dataset.m)};
 
 // ---------- sheets ----------
 const open=id=>{$(id).classList.add('show')};
@@ -449,7 +618,7 @@ document.querySelectorAll('.sheet').forEach(s=>s.addEventListener('click',e=>{if
 let cfFn=null;
 function confirmBox(t,b,fn){$('cfT').textContent=t;$('cfB').textContent=b;cfFn=fn;open('shConfirm')}
 $('cfOk').onclick=()=>{close();cfFn&&cfFn()};
-$('bNudge').onclick=()=>open('shNudge');
+$('bNudge').onclick=()=>{renderModes();open('shNudge')};
 $('bMenu').onclick=()=>{fillMenu();open('shMenu')};
 
 function fillMenu(){
@@ -458,35 +627,51 @@ function fillMenu(){
  $('pSel').value=prof().id;
  const P=prof();$('pName').value=P.name;$('pW').value=P.w;$('pOv').value=P.ov;$('pBack').value=P.back;$('pLat').value=P.lat;
  $('oLed').value=opt.led;$('oNudge').value=opt.nudge;$('oNoise').value=String(opt.noise);
- $('info').textContent='Pass spacing '+(spacing()/FT).toFixed(2)+' ft. Job: '+job.strokes.length+' painted runs. Settings and the job are saved in this browser.';
+ $('info').textContent='Pass spacing '+(spacing()/FT).toFixed(2)+' ft. Job: '+job.strokes.length+' painted passes. Settings and the job are saved in this browser.';
 }
-$('pSel').onchange=()=>{opt.prof=$('pSel').value;prevPass=null;saveSettings();fillMenu();update();renderStats()};
-const bindP=(id,key,num)=>$(id).oninput=()=>{const P=prof();let v=$(id).value;if(num){v=parseFloat(v);if(isNaN(v))return}P[key]=v;saveSettings();if(key==='name')[...$('pSel').options].find(o=>o.value===P.id).textContent=v;update();renderStats()};
+$('pSel').onchange=()=>{opt.prof=$('pSel').value;prevPass=null;offCache.key='';saveSettings();fillMenu();update();renderStats()};
+const bindP=(id,key,num)=>$(id).oninput=()=>{const P=prof();let v=$(id).value;if(num){v=parseFloat(v);if(isNaN(v))return}P[key]=v;offCache.key='';saveSettings();if(key==='name')[...$('pSel').options].find(o=>o.value===P.id).textContent=v;update();renderStats()};
 bindP('pName','name');bindP('pW','w',1);bindP('pOv','ov',1);bindP('pBack','back',1);bindP('pLat','lat',1);
 $('oLed').oninput=()=>{const v=parseFloat($('oLed').value);if(v>0){opt.led=v;saveSettings()}};
 $('oNudge').oninput=()=>{const v=parseFloat($('oNudge').value);if(v>0){opt.nudge=v;saveSettings()}};
 $('oNoise').onchange=()=>{opt.noise=+$('oNoise').value;saveSettings()};
 $('pNew').onclick=()=>{const p={id:'p'+Date.now(),name:'New implement',w:20,ov:0,back:8,lat:0};profiles.push(p);opt.prof=p.id;saveSettings();fillMenu();update()};
 $('pDel').onclick=()=>{if(profiles.length<2)return;confirmBox('Delete '+prof().name+'?','This profile will be removed.',()=>{profiles=profiles.filter(p=>p.id!==opt.prof);opt.prof=profiles[0].id;saveSettings();update();renderStats()})};
-$('bNewJob').onclick=()=>confirmBox('Start a new job?','Coverage, acres and the AB line will be cleared.',()=>{job={origin:null,ab:null,nudge:0,strokes:[]};stroke=null;lastEdge=null;pendingA=null;prevPass=null;rebuild();if(src==='sim'){job.origin={lat:44.9429,lon:-123.0351};S.x=S.y=0;V.pos=null}saveJob();update();renderStats()});
-$('bDemo').onclick=()=>{
- close();job={origin:{lat:44.9429,lon:-123.0351},ab:null,nudge:0,strokes:[]};stroke=null;lastEdge=null;pendingA=null;prevPass=null;rebuild();
- V.pos=null;V.anchor=null;V.hValid=false;S.x=0;S.y=-20;S.h=0.05;
- job.ab={a:{x:0,y:0},h:0};startSim();$('sSpd').value=8;$('sSpdV').textContent='8';
- S.auto=true;S.target=0;S.dir=1;$('sAuto').className='hot';paint=true;opt.zoom=2.2;saveJob();renderStats();
-};
+function resetJob(origin){job=blankJob();job.origin=origin||null;stroke=null;lastEdge=null;rec=null;prevPass=null;offCache.key='';rebuild()}
+$('bNewJob').onclick=()=>confirmBox('Start a new job?','Coverage, acres and all guidance lines will be cleared.',()=>{
+ resetJob(src==='sim'?DEMO_ORIGIN:null);if(src==='sim'){S.x=S.y=0;V.pos=null;V.anchor=null}saveJob();update();renderStats()});
+
+// odd-shaped demo field: wavy south edge, slanted wavy north edge
+function demoField(){
+ const b=[];
+ for(let x=-6;x<=230;x+=6)b.push({x,y:-2+8*Math.sin(x/35)});
+ for(let x=230;x>=-6;x-=6)b.push({x,y:250-0.3*x+18*Math.sin(x/30)});
+ return b;
+}
+function runDemo(kind){
+ close();resetJob(DEMO_ORIGIN);job.boundary=demoField();
+ const w=spacing(),x0=w/2;
+ V.pos=null;V.anchor=null;V.hValid=false;S.x=x0;S.y=-25;S.h=0;S.dist=0;S.turning=0;S.wasIn=false;S.since=0;
+ S.workDir={x:1,y:0};S.stopAt=215;
+ opt.mode=kind;saveSettings();
+ if(kind==='ab')job.lines.ab={type:'ab',a:{x:x0,y:0},h:0};
+ startSim();
+ if(kind==='curve')rec={pts:[{x:x0,y:-25}]};
+ $('sSpd').value=10;$('sSpdV').textContent='10';
+ setAuto(true);S.demo=kind;opt.zoom=1.6;saveJob();renderStats();
+}
+$('dAB').onclick=()=>runDemo('ab');$('dCurve').onclick=()=>runDemo('curve');$('dLast').onclick=()=>runDemo('last');
 
 // ---------- wake lock ----------
 let lock=null,wantLock=false;
 async function getLock(){try{if('wakeLock' in navigator){lock=await navigator.wakeLock.request('screen');$('bWake').textContent='Screen stays on';$('bWake').className='hot';lock.addEventListener('release',()=>{$('bWake').textContent='Keep screen on';$('bWake').className=''})}else $('bWake').textContent='Not supported here'}catch(e){$('bWake').textContent='Blocked here'}}
 $('bWake').onclick=()=>{wantLock=true;getLock()};
 document.addEventListener('visibilitychange',()=>{if(wantLock&&document.visibilityState==='visible')getLock()});
-// ask for the lock on the first tap anywhere
-document.addEventListener('pointerdown',function once(){document.removeEventListener('pointerdown',once);wantLock=true;getLock()},{once:true});
+document.addEventListener('pointerdown',function once(){wantLock=true;getLock()},{once:true});
 
-renderStats();renderBar();
+renderModes();renderStats();renderBar();
 startGPS();
-window.__ag={job,V,S,get guide(){return guide},get covered(){return covered},get overlap(){return overlap}};
+window.__ag={get job(){return job},V,S,get guide(){return guide},get covered(){return covered},get overlap(){return overlap},setMode};
 }
 </script>
 </body>
