@@ -6,6 +6,8 @@ Phone GPS only. Safari can't reach Bluetooth, so the RTK receiver needs the nati
 
 Hosting: GitHub Pages from `main` / root. Location and wake lock need HTTPS, which Pages provides.
 
+Double-tap the map to turn painting on or off, same as the **Paint** button.
+
 ## Satellite imagery
 
 Tap **SAT** on the map to show aerial imagery under the coverage and guidance lines. Setup > Satellite imagery picks the source and brightness:
