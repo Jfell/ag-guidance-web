@@ -30,8 +30,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 Barlow,system-
 #pass{font-family:"Barlow Condensed";font-size:18px;color:var(--dim);text-align:center}
 #mapwrap{position:relative;overflow:hidden;background:var(--soil)}
 canvas{display:block;width:100%;height:100%;touch-action:none}
-#msg{position:absolute;left:10px;right:10px;top:10px;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.78);font-size:15px;display:none}
+#msg{position:absolute;left:10px;right:10px;top:10px;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.78);font-size:15px;display:none;pointer-events:none}
 #msg.show{display:block}
+#toast{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);padding:10px 22px;border-radius:12px;background:rgba(0,0,0,.78);font:800 34px/1.1 "Barlow Condensed",sans-serif;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
+#toast.show{opacity:1;transition:none}
+#toast.on{color:var(--green)}
 #mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px}
 #mapbtns button{width:48px;height:48px;padding:0;font-size:22px;background:rgba(0,0,0,.62)}
 #mapbtns button.hot{background:var(--green);color:#04210d}
@@ -84,6 +87,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
  <div id="mapwrap">
   <canvas id="map"></canvas>
   <div id="msg"></div>
+  <div id="toast" role="status"></div>
   <div id="mapbtns">
    <button id="zin" aria-label="Zoom in">+</button>
    <button id="zout" aria-label="Zoom out">−</button>
@@ -545,6 +549,15 @@ const pts=new Map();let pinch0=null;
 cv.addEventListener('pointerdown',e=>{pts.set(e.pointerId,e);if(pts.size===2){const[a,b]=[...pts.values()];pinch0={d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),z:opt.zoom}}});
 cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,e);if(pts.size===2&&pinch0){const[a,b]=[...pts.values()];setZoom(pinch0.z*Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)/pinch0.d)}});
 const up=e=>{pts.delete(e.pointerId);if(pts.size<2)pinch0=null};
+// Double tap toggles painting. A tap is one finger, down briefly and barely moved, so pinches and drags don't count.
+let tapDown=null,lastTap=null;
+cv.addEventListener('pointerdown',e=>{tapDown=pts.size===1&&e.button===0?{t:e.timeStamp,x:e.clientX,y:e.clientY}:null;if(!tapDown)lastTap=null});
+cv.addEventListener('pointerup',e=>{
+ const d=tapDown;tapDown=null;
+ if(!d||e.timeStamp-d.t>300||Math.hypot(e.clientX-d.x,e.clientY-d.y)>20){lastTap=null;return}
+ if(lastTap&&d.t-lastTap.t<350&&Math.hypot(d.x-lastTap.x,d.y-lastTap.y)<60){lastTap=null;togglePaint();toastPaint()}
+ else lastTap={t:e.timeStamp,x:d.x,y:d.y};
+});
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
 cv.addEventListener('wheel',e=>{e.preventDefault();setZoom(opt.zoom*(e.deltaY<0?1.15:1/1.15))},{passive:false});
 
@@ -663,7 +676,10 @@ $('nSnap').onclick=()=>{if(!guide||guide.none)return;
  if(guide.last)job.nudge.last+=guide.xte;else job.nudge[opt.mode]+=guide.x;
  offCache.key='';saveJob();update()};
 $('nClearAB').onclick=()=>{delete job.lines[opt.mode];job.nudge[opt.mode]=0;rec=null;saveJob();update();close()};
-$('bPaint').onclick=()=>{paint=!paint;if(S.demo)S.demo=null;update();renderStats()};
+function togglePaint(){paint=!paint;if(S.demo)S.demo=null;update();renderStats()}
+let toastT=0;
+function toastPaint(){const el=$('toast');el.textContent=paint?'Paint on':'Paint off';el.className=paint?'show on':'show';clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),1000)}
+$('bPaint').onclick=togglePaint;
 function setMode(m){opt.mode=m;rec=null;prevPass=null;offCache.key='';saveSettings();renderModes();update();renderStats();renderBar()}
 function renderModes(){
  $('modes').innerHTML=Object.keys(MODES).map(k=>'<button data-m="'+k+'"'+(k===opt.mode?' class="on"':'')+'>'+MODES[k].name+'</button>').join('');
