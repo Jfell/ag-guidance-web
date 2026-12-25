@@ -35,11 +35,11 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 #toast{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);padding:10px 22px;border-radius:12px;background:rgba(0,0,0,.78);font:800 34px/1.1 "Barlow Condensed",sans-serif;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
 #toast.show{opacity:1;transition:none}
 #toast.on{color:var(--green)}
-#mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px}
+#mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px;justify-items:end}
 #mapbtns button{width:48px;height:48px;padding:0;font-size:22px;background:rgba(0,0,0,.62)}
 #mapbtns button.hot{background:var(--green);color:#04210d}
-#recenter{position:absolute;right:10px;top:50%;transform:translateY(-50%);padding:0 16px;background:var(--amber);color:#000;border-color:transparent;font-weight:700}
-#recenter[hidden]{display:none}
+#mapbtns #recenter{width:auto;padding:0 14px;font-size:15px;background:var(--amber);color:#000;border-color:transparent;font-weight:700}
+#mapbtns #recenter[hidden]{display:none}
 #simpad{position:absolute;left:10px;bottom:10px;display:none;gap:8px;align-items:center;background:rgba(0,0,0,.62);padding:8px;border-radius:12px;flex-wrap:wrap;max-width:calc(100% - 80px)}
 #simpad.show{display:flex}
 #simpad label{font-size:14px;color:var(--dim);display:flex;align-items:center;gap:6px}
@@ -95,8 +95,8 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
    <button id="zout" aria-label="Zoom out">−</button>
    <button id="orient" aria-label="Map orientation" style="font-size:13px">HDG</button>
    <button id="sat" aria-label="Satellite imagery" aria-pressed="false" style="font-size:13px">SAT</button>
+   <button id="recenter" hidden>Recenter</button>
   </div>
-  <button id="recenter" hidden>Recenter</button>
   <div id="simpad">
    <button id="sL" style="width:56px">◀</button>
    <button id="sR" style="width:56px">▶</button>
