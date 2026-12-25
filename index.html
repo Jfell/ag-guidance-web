@@ -38,6 +38,8 @@ canvas{display:block;width:100%;height:100%;touch-action:none}
 #mapbtns{position:absolute;right:10px;top:10px;display:grid;gap:8px}
 #mapbtns button{width:48px;height:48px;padding:0;font-size:22px;background:rgba(0,0,0,.62)}
 #mapbtns button.hot{background:var(--green);color:#04210d}
+#recenter{position:absolute;right:10px;top:50%;transform:translateY(-50%);padding:0 16px;background:var(--amber);color:#000;border-color:transparent;font-weight:700}
+#recenter[hidden]{display:none}
 #simpad{position:absolute;left:10px;bottom:10px;display:none;gap:8px;align-items:center;background:rgba(0,0,0,.62);padding:8px;border-radius:12px;flex-wrap:wrap;max-width:calc(100% - 80px)}
 #simpad.show{display:flex}
 #simpad label{font-size:14px;color:var(--dim);display:flex;align-items:center;gap:6px}
@@ -94,6 +96,7 @@ input,select{font:16px Barlow,sans-serif;color:var(--ink);background:#0f1210;bor
    <button id="orient" aria-label="Map orientation" style="font-size:13px">HDG</button>
    <button id="sat" aria-label="Satellite imagery" aria-pressed="false" style="font-size:13px">SAT</button>
   </div>
+  <button id="recenter" hidden>Recenter</button>
   <div id="simpad">
    <button id="sL" style="width:56px">◀</button>
    <button id="sR" style="width:56px">▶</button>
@@ -470,14 +473,19 @@ function drawImagery(t,s,reach){
 }
 function setImg(on){opt.img=on?opt.imgSrc:'off';$('sat').className=on?'hot':'';$('sat').setAttribute('aria-pressed',on);saveSettings()}
 function polyPath(pts){ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y))}
+// Where the map looks once it's dragged: ground point mid-screen and the direction up. Null while it follows the tractor.
+let cam=null;
+function setCam(c){cam=c;$('recenter').hidden=!c}
+// Heading-up puts the tractor a little below centre, to see more ahead.
+function followView(){const h=opt.north?0:V.h,p=add(V.pos,unit(h),opt.north?0:H*0.18/opt.zoom);return{x:p.x,y:p.y,h}}
 function draw(){
  requestAnimationFrame(draw);
  if(!W)return;
  ctx.setTransform(DPR,0,0,DPR,0,0);
  ctx.fillStyle='#2a2219';ctx.fillRect(0,0,W,H);
  if(!V.pos){ctx.fillStyle='#9aa69c';ctx.font='17px Barlow';ctx.textAlign='center';ctx.fillText(src==='gps'?'Waiting for GPS…':'Starting…',W/2,H/2);return}
- const s=opt.zoom,h=opt.north?0:V.h,t=V.pos;
- const cx=W/2,cy=opt.north?H/2:H*0.68;
+ const v=cam||followView(),s=opt.zoom,h=v.h,t=v;
+ const cx=W/2,cy=H/2;
  const co=Math.cos(h),si=Math.sin(h);
  ctx.setTransform(DPR*s*co,-DPR*s*si,-DPR*s*si,-DPR*s*co,DPR*(cx-s*(t.x*co-t.y*si)),DPR*(cy+s*(t.x*si+t.y*co)));
  const reach=Math.hypot(W,H)/s;
@@ -526,8 +534,8 @@ function draw(){
  ctx.strokeStyle=paint?'#3ddc68':'#e8e8e8';ctx.lineWidth=5/s;ctx.lineCap='round';
  ctx.beginPath();ctx.moveTo(L.x,L.y);ctx.lineTo(Rr.x,Rr.y);ctx.stroke();
  ctx.strokeStyle='#888';ctx.lineWidth=2/s;ctx.beginPath();ctx.moveTo(c.x,c.y);ctx.lineTo(V.pos.x,V.pos.y);ctx.stroke();
- if(V.acc){ctx.strokeStyle='rgba(58,160,255,.5)';ctx.lineWidth=1.5/s;ctx.beginPath();ctx.arc(t.x,t.y,V.acc,0,7);ctx.stroke()}
- const tw=2.4,tl=4.2,bk=add(t,f,-tl*0.35),fr=add(t,f,tl*0.65);
+ if(V.acc){ctx.strokeStyle='rgba(58,160,255,.5)';ctx.lineWidth=1.5/s;ctx.beginPath();ctx.arc(V.pos.x,V.pos.y,V.acc,0,7);ctx.stroke()}
+ const tw=2.4,tl=4.2,bk=add(V.pos,f,-tl*0.35),fr=add(V.pos,f,tl*0.65);
  const q=[add(bk,r,-tw/2),add(bk,r,tw/2),add(fr,r,tw*0.3),add(fr,r,-tw*0.3)];
  ctx.fillStyle='#ffb000';ctx.strokeStyle='#000';ctx.lineWidth=1/s;polyPath(q);ctx.closePath();ctx.fill();ctx.stroke();
  ctx.setTransform(DPR,0,0,DPR,0,0);
@@ -541,7 +549,7 @@ requestAnimationFrame(draw);
 const setZoom=z=>{opt.zoom=Math.max(0.3,Math.min(40,z));saveSettings()};
 $('zin').onclick=()=>setZoom(opt.zoom*1.4);
 $('zout').onclick=()=>setZoom(opt.zoom/1.4);
-$('orient').onclick=()=>{opt.north=!opt.north;$('orient').textContent=opt.north?'N↑':'HDG';saveSettings()};
+$('orient').onclick=()=>{opt.north=!opt.north;if(cam)cam.h=opt.north?0:V.h;$('orient').textContent=opt.north?'N↑':'HDG';saveSettings()};
 $('orient').textContent=opt.north?'N↑':'HDG';
 $('sat').onclick=()=>setImg(opt.img==='off');
 setImg(opt.img!=='off');
@@ -549,12 +557,29 @@ const pts=new Map();let pinch0=null;
 cv.addEventListener('pointerdown',e=>{pts.set(e.pointerId,e);if(pts.size===2){const[a,b]=[...pts.values()];pinch0={d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),z:opt.zoom}}});
 cv.addEventListener('pointermove',e=>{if(!pts.has(e.pointerId))return;pts.set(e.pointerId,e);if(pts.size===2&&pinch0){const[a,b]=[...pts.values()];setZoom(pinch0.z*Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY)/pinch0.d)}});
 const up=e=>{pts.delete(e.pointerId);if(pts.size<2)pinch0=null};
+// One finger drags the map. A pinch cancels the drag, and undoes a short one, so zooming doesn't stop following.
+const SLOP=12;let pan=null;
+$('recenter').onclick=()=>setCam(null);
+cv.addEventListener('pointerdown',e=>{
+ if(pts.size===1&&e.button===0&&V.pos){cv.setPointerCapture(e.pointerId);pan={x:e.clientX,y:e.clientY,from:cam||followView(),follow:!cam,len:0};return}
+ if(pan&&pan.follow&&pan.len<40)setCam(null);
+ pan=null;
+});
+cv.addEventListener('pointermove',e=>{
+ if(!pan||!pts.has(e.pointerId))return;
+ const dx=e.clientX-pan.x,dy=e.clientY-pan.y,s=opt.zoom,h=pan.from.h;
+ pan.len=Math.max(pan.len,Math.hypot(dx,dy));
+ if(pan.len<=SLOP)return;
+ const p=add(add(pan.from,rightOf(h),-dx/s),unit(h),dy/s);
+ setCam({x:p.x,y:p.y,h});
+});
+for(const t of['pointerup','pointercancel'])cv.addEventListener(t,()=>{pan=null});
 // Double tap toggles painting. A tap is one finger, down briefly and barely moved, so pinches and drags don't count.
 let tapDown=null,lastTap=null;
 cv.addEventListener('pointerdown',e=>{tapDown=pts.size===1&&e.button===0?{t:e.timeStamp,x:e.clientX,y:e.clientY}:null;if(!tapDown)lastTap=null});
 cv.addEventListener('pointerup',e=>{
  const d=tapDown;tapDown=null;
- if(!d||e.timeStamp-d.t>300||Math.hypot(e.clientX-d.x,e.clientY-d.y)>20){lastTap=null;return}
+ if(!d||e.timeStamp-d.t>300||Math.hypot(e.clientX-d.x,e.clientY-d.y)>SLOP){lastTap=null;return}
  if(lastTap&&d.t-lastTap.t<350&&Math.hypot(d.x-lastTap.x,d.y-lastTap.y)<60){lastTap=null;togglePaint();toastPaint()}
  else lastTap={t:e.timeStamp,x:d.x,y:d.y};
 });
@@ -718,7 +743,7 @@ $('oImgA').oninput=()=>{opt.imgA=+$('oImgA').value;saveSettings()};
 $('oNoise').onchange=()=>{opt.noise=+$('oNoise').value;saveSettings()};
 $('pNew').onclick=()=>{const p={id:'p'+Date.now(),name:'New implement',w:20,ov:0,back:8,lat:0};profiles.push(p);opt.prof=p.id;saveSettings();fillMenu();update()};
 $('pDel').onclick=()=>{if(profiles.length<2)return;confirmBox('Delete '+prof().name+'?','This profile will be removed.',()=>{profiles=profiles.filter(p=>p.id!==opt.prof);opt.prof=profiles[0].id;saveSettings();update();renderStats()})};
-function resetJob(origin){job=blankJob();job.origin=origin||null;stroke=null;lastEdge=null;rec=null;prevPass=null;offCache.key='';rebuild()}
+function resetJob(origin){setCam(null);job=blankJob();job.origin=origin||null;stroke=null;lastEdge=null;rec=null;prevPass=null;offCache.key='';rebuild()}
 $('bNewJob').onclick=()=>confirmBox('Start a new job?','Coverage, acres and all guidance lines will be cleared.',()=>{
  resetJob(src==='sim'?DEMO_ORIGIN:null);if(src==='sim'){S.x=S.y=0;V.pos=null;V.anchor=null}saveJob();update();renderStats()});
 

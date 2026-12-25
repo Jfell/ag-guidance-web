@@ -8,6 +8,8 @@ Hosting: GitHub Pages from `main` / root. Location and wake lock need HTTPS, whi
 
 Double-tap the map to turn painting on or off, same as the **Paint** button.
 
+Drag the map to look around the field. Guidance and painting keep running; tap **Recenter** to follow the tractor again.
+
 ## Satellite imagery
 
 Tap **SAT** on the map to show aerial imagery under the coverage and guidance lines. Setup > Satellite imagery picks the source and brightness:
